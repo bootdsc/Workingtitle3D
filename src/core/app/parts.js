@@ -226,7 +226,7 @@ export function ungroupSel() {
   // groups still waiting from the step before keep their dashes while one of them is taken apart
   const waiting = [...(viewer.nested || [])].filter(id => !ids.includes(id) && doc.top(id) && isGroup(id));
   const out = [];
-  for (const id of ids) out.push(...doc.ungroup(id));
+  out.push(...doc.ungroup(ids));   // one step for the whole press
   // pieces not ungrouped stay selected with the new ones (a mixed selection keeps its loose parts)
   const kept = sel.filter(id => !ids.includes(id) && doc.top(id));
   lastOut = [...kept, ...out]; warned = false;

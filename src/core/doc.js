@@ -292,41 +292,41 @@ export class Doc {
     return id;
   }
 
-  ungroup(id) {
-    const g = this.top(id);
-    if (!g || (g.kind !== 'group' && g.kind !== 'array')) return [];
-    if (g.kind === 'array') return this.explode(id);
-    const ids = g.children.map(c => c.id);
-    this.commit(`Ungroup ${g.name}`, parts => {
-      const i = parts.findIndex(p => p.id === id);
-      const grp = parts[i];
-      const gm = matrix(grp.xform);
-      const kids = grp.children.map(c => ({ ...c, xform: xformOf(gm.clone().multiply(matrix(c.xform))) }));
-      parts.splice(i, 1, ...kids);
-    });
-    return ids;
-  }
-
-  /** An array back to loose parts: the first copy keeps the part's id, the rest are new. */
-  explode(id) {
-    const a = this.top(id);
-    if (!a || a.kind !== 'array') return [];
-    const kid = a.children[0], ids = [];
+  /** Groups and arrays back to loose parts, all of them as one step (one Ungroup press is one
+   *  Ctrl+Z). A group's children keep their ids; an array's first copy keeps the part's id, the
+   *  rest are new. Takes one id or a list; returns the ids of the pieces, in order. */
+  ungroup(idOrIds) {
+    const want = (Array.isArray(idOrIds) ? idOrIds : [idOrIds]).map(id => this.top(id))
+      .filter(g => g && (g.kind === 'group' || g.kind === 'array'));
+    if (!want.length) return [];
     const reid = p => ({ ...p, id: this.newId(), children: p.children?.map(reid) });
-    this.commit(`Ungroup ${a.name}`, parts => {
-      const i = parts.findIndex(p => p.id === id);
-      const am = matrix(parts[i].xform);
-      const copies = arrayPlaces(a.params).map((m4, k) => {
+    // new ids and names are settled before the step, so the step itself is plain data
+    const pieces = new Map(want.map(g => {
+      if (g.kind === 'group') return [g.id, null];
+      const kid = g.children[0];
+      return [g.id, arrayPlaces(g.params).map((m4, k) => {
         const c = k ? reid(clone(kid)) : clone(kid);
         if (k) c.name = `${kid.name} ${k + 1}`;
-        c.xform = xformOf(am.clone().multiply(m4).multiply(matrix(kid.xform)));
-        ids.push(c.id);
-        return c;
-      });
-      parts.splice(i, 1, ...copies);
+        return { c, m4 };
+      })];
+    }));
+    const ids = [];
+    const label = want.length > 1 ? `Ungroup ${want.length} groups` : `Ungroup ${want[0].name}`;
+    this.commit(label, parts => {
+      for (const g of want) {
+        const i = parts.findIndex(p => p.id === g.id);
+        const gm = matrix(parts[i].xform);
+        const made = g.kind === 'group'
+          ? parts[i].children.map(c => ({ ...c, xform: xformOf(gm.clone().multiply(matrix(c.xform))) }))
+          : pieces.get(g.id).map(({ c, m4 }) => ({ ...c, xform: xformOf(gm.clone().multiply(m4).multiply(matrix(g.children[0].xform))) }));
+        ids.push(...made.map(c => c.id));
+        parts.splice(i, 1, ...made);
+      }
     });
     return ids;
   }
+  /** An array back to loose parts (same as ungroup). */
+  explode(id) { return this.ungroup(id); }
 
   duplicate(ids, offset = [0, 0, 0]) {
     const set = new Set(ids), out = [];

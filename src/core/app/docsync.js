@@ -22,6 +22,8 @@ export let sel = [];                  // selected top-level part ids
 export let rewound = [];   // Ctrl+Z steps back with parts selected: [{ steps: [{ i: history index, ids }] }], newest last (see undo)
 export function bindDoc() {
   rewound = [];
+  const v = document.getElementById('view');
+  if (v) v.doc = doc;   // for the browser tests
   doc.on(rewoundFollows);
   doc.on(ev => {
     if (ev.type === 'cmd' && !project && !projectAsked) { set_projectAsked(true); setTimeout(askForFolder, 0); }
@@ -139,28 +141,59 @@ export function setStates(label, states) {
     }
   }, { kind: 'rollback', rewind: true });
 }
+// A change that made or removed parts (Group, Ungroup, Intersect, Delete, Paste, an array) is taken
+// back whole, and only while every part it touched is still exactly as it left it: then putting
+// back its "before" can neither leave a piece loose and inside a group at once nor lose a later
+// change. Otherwise the selected parts stop there and the status says which part changed since.
+const changesParts = c => c.touched.some(id => !c.before[id] || !c.after[id]);
+const asLeft = (c, id) => {
+  const now = doc.top(id);
+  return c.after[id] ? !!now && JSON.stringify(now) === JSON.stringify(c.after[id]) : !now;
+};
 export function undo() {
   const want = new Set(sel);
   if (!want.size) { docUndo(); return; }
   cancelStep();
+  viewer.setNested([]);
   const done = new Set(rewound.flatMap(r => r.steps.flatMap(s => s.ids.map(id => `${s.i}:${id}`))));
   const steps = [], states = new Map();
+  let blocked = null;
   for (const id of want) {
     if (states.has(id)) continue;   // already taken back with another part's change
     for (let i = doc.at - 1; i >= 0; i--) {
       const c = doc.history[i];
       if (c.rewind || !c.touched.includes(id) || done.has(`${i}:${id}`)) continue;
+      if (changesParts(c)) {
+        // taken back already with another selected part, or it shares a part with one taken back
+        // this press: that one goes first, this one on the next Ctrl+Z (the part keeps its place)
+        if (c.touched.some(x => states.has(x))) break;
+        const moved = c.touched.find(x => !asLeft(c, x));
+        if (moved) { blocked = { c, moved }; break; }
+        const ids = c.touched;
+        for (const x of ids) states.set(x, c.before[x]);
+        steps.push({ i, ids });
+        break;
+      }
       const ids = rewindIds(c, new Set([id])).filter(x => !states.has(x));
       for (const x of ids) states.set(x, c.before[x]);
       steps.push({ i, ids });
       break;
     }
   }
-  if (!steps.length) { status('Nothing earlier for the selected part' + (want.size > 1 ? 's.' : '.')); return; }
+  if (!steps.length) {
+    if (blocked) {
+      const name = doc.find(blocked.moved)?.part.name || blocked.c.before[blocked.moved]?.name || 'a part';
+      status(`Cannot step back past "${blocked.c.label}": ${name} changed after it. Click empty space, then Ctrl+Z undoes everything in order.`);
+    } else status('Nothing earlier for the selected part' + (want.size > 1 ? 's.' : '.'));
+    return;
+  }
   const labels = [...new Set(steps.map(s => doc.history[s.i].label))];
   setStates(`Step back ${states.size > 1 ? states.size + ' parts' : doc.find([...states.keys()][0])?.part.name || 'part'}: before "${labels.join('", "')}"`, [...states]);
   rewound.push({ steps });
-  setSel(sel.filter(id => doc.top(id)));
+  // keep going from here: the parts as they now stand stay selected (a group put back by
+  // taking back an Ungroup is selected in place of its pieces), so the next Ctrl+Z goes on
+  const back = [...states].filter(([x, s]) => s && doc.top(x)).map(([x]) => x);
+  setSel([...new Set([...sel.filter(id => doc.top(id)), ...back])]);
   status(`Stepped back: before "${labels.join('", "')}" (only the selected part${want.size > 1 ? 's' : ''}).`);
 }
 export function redo() {
