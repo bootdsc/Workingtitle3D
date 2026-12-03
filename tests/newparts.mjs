@@ -164,7 +164,16 @@ try {
   await clear();
 
   // ---- Revolve and Twist steps apply --------------------------------------------------------------------
-  for (const tool of ['Revolve', 'Twist']) {
+  // Revolve spins a flat profile: on a box it is greyed and says so (no donut)
+  {
+    await addShape('Box');
+    await click('.inspector .btn', 'Revolve'); await sleep(400);
+    const s = await page.$eval('footer .msg', e => e.textContent);
+    const open = await page.$$eval('aside .btn', bs => bs.some(b => b.textContent === 'Apply' && b.offsetParent !== null));
+    step('Revolve on a box is refused with its reason', !open && /Revolve/.test(s) && /profile|flat/i.test(s), s);
+    await clear();
+  }
+  for (const tool of ['Twist']) {
     await addShape('Box');
     await click('.inspector .btn', tool); await sleep(400);
     await click('aside .btn', 'Apply');

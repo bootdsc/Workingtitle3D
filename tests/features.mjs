@@ -220,22 +220,22 @@ try {
   await page.mouse.click(tx, ty); await sleep(400);
   const rowOn = await page.evaluate(() => {
     const v = document.getElementById('view').viewer, id = [...v.selected][0], name = v.objs.get(id)?.part.name;
-    const r = document.querySelector('.partfly .prow.on'), l = r?.closest('.parts');
+    const r = document.querySelector('.partslot .prow.on'), l = r?.closest('.parts');
     if (!r) return { name };
     const a = r.getBoundingClientRect(), b = l.getBoundingClientRect();
-    return { name, text: r.textContent, seen: a.top >= b.top - 1 && a.bottom <= b.bottom + 1, rows: document.querySelectorAll('.partfly .prow.on').length };
+    return { name, text: r.textContent, seen: a.top >= b.top - 1 && a.bottom <= b.bottom + 1, rows: document.querySelectorAll('.partslot .prow.on').length, list: [l.scrollTop, l.clientHeight, l.scrollHeight, getComputedStyle(l).overflowY] };
   });
   await shot('5-parts-list');
   step('a pick in the view marks its row in the list', rowOn?.name && rowOn.text?.includes(rowOn.name) && rowOn.seen && rowOn.rows === 1, JSON.stringify(rowOn));
 
   // ---- export: selected parts, one file each, numbered from 0 ---------------------------------------
   await page.keyboard.down('Shift');
-  for (const n of ['Cylinder 1', 'Sphere 1']) for (const r of await page.$$('.partfly .prow')) if ((await r.evaluate(x => x.textContent)).includes(n)) { await r.click(); await sleep(200); break; }
+  for (const n of ['Cylinder 1', 'Sphere 1']) for (const r of await page.$$('.partslot .prow')) if (await r.evaluate(x => x.getClientRects().length > 0)) if ((await r.evaluate(x => x.textContent)).includes(n)) { await r.click(); await sleep(200); break; }
   await page.keyboard.up('Shift');
   // several selected: the triangles (and volume, size) are added up, not hidden
   const tot = await page.$$eval('.inspector .kv', els => { for (const e of els) { const t = e.innerText.split('\n'); const i = t.indexOf('triangles'); if (i >= 0) return +t[i + 1].replace(/\D/g, ''); } return null; });
   const want3 = await page.evaluate(() => { const v = document.getElementById('view').viewer; return [...v.selected].reduce((s, id) => s + v.objs.get(id).tris.length / 9, 0); });
-  step('several selected: triangles added up', tot === want3 && want3 > 0, `${tot} shown, ${want3} in the parts`);
+  step('several selected: triangles added up', tot === want3 && want3 > 0, `${tot} shown, ${want3} in the parts, ${await page.evaluate(() => document.getElementById('view').viewer.selected.size)} selected`);
   await menuItem('File', 'Export...');
   await page.waitForSelector('dialog[open]');
   await click('dialog[open] .seg button', 'Selected');
@@ -373,8 +373,8 @@ try {
     await page.setViewport({ width: w, height: hh });
     await sleep(400);
     await click('.tabs button', 'Parts');
-    if (await page.$eval('.partfly', e => e.style.display === 'none')) await click('.tabs button', 'Parts');
-    for (const r of await page.$$('.partfly .prow')) if ((await r.evaluate(x => x.textContent)).includes('Torus 1')) { await r.click(); break; }
+    if (await page.$eval('.partfly', e => e.style.display === 'none')) { await click('.tabs button', 'Parts'); await click('.partslot .btn', 'Large list'); }
+    for (const r of await page.$$('.partslot .prow')) if ((await r.evaluate(x => x.textContent)).includes('Torus 1')) { await r.click(); break; }
     await sleep(300);
     await page.click('.inspector .colorbtn'); await sleep(300);
     const fit = await page.evaluate(() => {
@@ -413,8 +413,8 @@ try {
   await click('.cutbar button', 'Off');
   step('Cut here splits the part in two closed parts; the cut snaps to the step', at === 3 && halves.length === 2 && /split in two/.test(cs), `at ${at}; ${halves.join(', ')}; ${cs}`);
   await page.keyboard.down('Control'); await page.keyboard.press('z'); await page.keyboard.up('Control'); await settle();
-  if (await page.$eval('.partfly', e => e.style.display === 'none')) await click('.tabs button', 'Parts');
-  for (const r of await page.$$('.partfly .prow')) if ((await r.evaluate(x => x.textContent)).includes(boxN)) { await r.click(); break; }
+  await click('.tabs button', 'Parts'); await sleep(300);
+  for (const r of await page.$$('.partslot .prow')) if (await r.evaluate(x => x.getClientRects().length > 0)) if ((await r.evaluate(x => x.textContent)).includes(boxN)) { await r.click(); break; }
   await sleep(300);
   // tool settings open in place, under Steps; the hollow box says Detail
   await click('.inspector .btn', 'Hollow');
@@ -504,11 +504,11 @@ try {
   await page.keyboard.down('Control'); await page.keyboard.press('z'); await page.keyboard.up('Control'); await settle();
 
   // ---- 2026-10-16 round two -----------------------------------------------------------------------------
-  if (await page.$eval('.partfly', e => e.style.display === 'none')) await click('.tabs button', 'Parts');
+  await click('.tabs button', 'Parts'); await sleep(300);
   await page.click('.viewbtn[aria-label="Fit (F)"]'); await sleep(300);
   const names = await page.evaluate(() => [...document.getElementById('view').viewer.objs.values()].map(o => o.part.name));
   // the cut works on the selected parts only
-  for (const r of await page.$$('.partfly .prow')) if ((await r.evaluate(x => x.textContent)).includes('Torus 1')) { await r.click(); break; }
+  for (const r of await page.$$('.partslot .prow')) if (await r.evaluate(x => x.getClientRects().length > 0)) if ((await r.evaluate(x => x.textContent)).includes('Torus 1')) { await r.click(); break; }
   await sleep(300);
   await click('.cutbar button', 'X'); await sleep(400);
   const cutInfo = await page.evaluate(() => { const v = document.getElementById('view').viewer; const out = {}; for (const [, o] of v.objs) if (o.body) out[o.part.name] = !!o.body.clippingPlanes; return { cut: out, insideOpacity: v.mats.inside.opacity }; });

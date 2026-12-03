@@ -11,6 +11,8 @@ import { faultEdges, featureEdges } from './meshcheck.js';
 
 const C = { bg: 0x0a0a0a, body: 0x9c9c9c, bodySel: 0xc8c8c8, inside: 0x2d5a2d, edge: 0x000000, edgeSel: 0x7dcf7d,
   hole: 0x8a8a8a, grid: 0x333333, gridMajor: 0x555555, plate: 0x111411, pick: 0x7dcf7d, pickDim: 0x2d5a2d, box: 0x7dcf7d };
+// the widest work plane drawn, mm a side, centred on the origin; the camera still goes anywhere
+const PLANE = 2800;
 
 export class Viewer {
   constructor(el) {
@@ -132,6 +134,8 @@ export class Viewer {
       edge: new THREE.LineBasicMaterial({ color: C.edge, transparent: true, opacity: 0.5 }),
       edgeSel: new THREE.LineBasicMaterial({ color: C.edgeSel }),
       holeEdge: new THREE.LineDashedMaterial({ color: 0xb0b0b0, dashSize: 2, gapSize: 1.5 }),
+      // a piece that is still a group after Ungroup: white dashes (lightness and shape, not hue)
+      edgeNest: new THREE.LineDashedMaterial({ color: 0xffffff, dashSize: 3, gapSize: 2, depthTest: false, transparent: true }),
       pick: new THREE.MeshBasicMaterial({ color: C.pick, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }),
       pickDim: new THREE.MeshBasicMaterial({ color: C.pickDim, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }),
     };
@@ -835,8 +839,18 @@ export class Viewer {
     this.request();
   }
 
+  /** Pieces of the last Ungroup that are groups themselves: drawn with white dashed edges over
+   *  everything until they are taken apart or the selection leaves that set of pieces. */
+  setNested(ids, scope = ids) {
+    this.nested = new Set(ids);
+    this.nestScope = new Set(scope);
+    this.paintSelection();
+    this.request();
+  }
+
   select(ids) {
     this.selected = new Set(ids);
+    if (this.nested?.size && !ids.some(id => this.nestScope.has(id))) this.nested.clear();
     this.paintSelection();
     this.request();
   }
@@ -845,7 +859,10 @@ export class Viewer {
       const on = this.selected.has(id);
       // selected: lit up (lightness, works on any color) and green outline (shape cue)
       if (o.body) o.body.emissive.setHex(on ? 0x3a3a3a : 0x000000);
-      if (o.edges && !o.hole) o.edges.material = on ? this.mats.edgeSel : this.mats.edge;
+      const nest = this.nested?.has(id) && o.edges && !o.hole;
+      if (nest && !o.edges.userData.dist && o.edges.geometry.attributes.position) { o.edges.computeLineDistances(); o.edges.userData.dist = true; }
+      if (o.edges && !o.hole) o.edges.material = nest ? this.mats.edgeNest : on ? this.mats.edgeSel : this.mats.edge;
+      if (o.edges) o.edges.renderOrder = nest ? 3 : 0;
       if (on) o.mesh.layers.enable(2); else o.mesh.layers.disable(2);   // layer 2: drawn into the outline mask
     }
     if (this.clipOn) this.applyClip();   // the cut follows the selection
@@ -1004,7 +1021,7 @@ export class Viewer {
     if (!ids.length || this.ghost) { this.guides.visible = false; return; }
     const b = new THREE.Box3();
     for (const id of ids) b.union(new THREE.Box3().setFromObject(this.objs.get(id).group));
-    const [hw, hd] = this.plateHalf || [300, 300], x0 = b.min.x, x1 = b.max.x, y0 = b.min.y, y1 = b.max.y;
+    const [hw, hd] = this.planeHalf || [300, 300], x0 = b.min.x, x1 = b.max.x, y0 = b.min.y, y1 = b.max.y;
     const a = this.guides.geometry.attributes.position.array;
     a.set([x0, y0, 0, x1, y0, 0, x1, y0, 0, x1, y1, 0, x1, y1, 0, x0, y1, 0, x0, y1, 0, x0, y0, 0,
       x0, -hd, 0, x0, hd, 0, x1, -hd, 0, x1, hd, 0, -hw, y0, 0, hw, y0, 0, -hw, y1, 0, hw, y1, 0]);
@@ -1473,6 +1490,7 @@ export class Viewer {
       this.bedLines = lines;
       this.scene.add(lines);
     }
+    this.placeAxes();
     this.request();
   }
 
@@ -1516,10 +1534,13 @@ uniform float overSin;`)
       this.scene.remove(this.plate);
       this.plate.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
     }
-    const hw = w / 2, hd = d / 2, p = [], c = [], pM = [], cM = [];
-    this.plateHalf = [hw, hd];
+    const p = [], c = [], pM = [], cM = [];
+    this.plateHalf = [w / 2, d / 2];
     this.plateSpec = { w, d, every };
     this.sceneBoxDirty = true;
+    // what is drawn stops at PLANE x PLANE mm round the middle, however wide the grid is set
+    const hw = Math.min(w / 2, PLANE / 2), hd = Math.min(d / 2, PLANE / 2);
+    this.planeHalf = [hw, hd];
     const pc = { plate: C.plate, grid: C.grid, gridMajor: C.gridMajor, ...this.plateColors };
     const minor = new THREE.Color(pc.grid), major = new THREE.Color(pc.gridMajor);
     const big = every < 10 ? 10 : every * 5;   // heavy lines every 10 mm whenever the spacing allows
@@ -1538,7 +1559,7 @@ uniform float overSin;`)
     gM.setAttribute('color', new THREE.Float32BufferAttribute(cM, 3));
     const majorLines = new THREE.LineSegments(gM, new THREE.LineBasicMaterial({ vertexColors: true }));
     this.minorLines = lines;
-    const plate = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshBasicMaterial({ color: pc.plate, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }));
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(2 * hw, 2 * hd), new THREE.MeshBasicMaterial({ color: pc.plate, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }));
     plate.position.z = -0.01;
     // fine lines: 0.1 mm over a 200 x 200 mm patch in the middle, whatever the plate size, shown
     // only when zoomed in close (fixed size, so a wide screen costs no more)
@@ -1550,12 +1571,34 @@ uniform float overSin;`)
     fg.setAttribute('position', new THREE.Float32BufferAttribute(fp, 3));
     this.fine = new THREE.LineSegments(fg, new THREE.LineBasicMaterial({ color: 0x2a2a2a }));
     this.fine.position.z = 0.001;
+    // which way X and Y run: a thin arrow each, the letter at its tip, a step brighter than the
+    // heavy lines and see-through; in line strokes so they stay crisp at any zoom. Unit size here,
+    // placed and sized by placeAxes.
+    const ap = [0, 0, 1, 0, 1, 0, 0.9, 0.04, 1, 0, 0.9, -0.04,       // +X arrow
+      0, 0, 0, 1, 0, 1, 0.04, 0.9, 0, 1, -0.04, 0.9,                    // +Y arrow
+      1.07, -0.08, 1.23, 0.08, 1.07, 0.08, 1.23, -0.08,                 // X, past the tip
+      -0.08, 1.23, 0, 1.15, 0.08, 1.23, 0, 1.15, 0, 1.15, 0, 1.07];     // Y, past the tip
+    const ag = new THREE.BufferGeometry();
+    ag.setAttribute('position', new THREE.Float32BufferAttribute(ap.flatMap((v, i) => i % 2 ? [v, 0] : [v]), 3));
+    this.plateAxes = new THREE.LineSegments(ag, new THREE.LineBasicMaterial({ color: major.clone().lerp(new THREE.Color(0xffffff), 0.3), transparent: true, opacity: 0.9, depthWrite: false }));
+    this.plateAxes.raycast = () => {};
     this.plate = new THREE.Group();
-    this.plate.add(plate, this.fine, lines, majorLines);
+    this.plate.add(plate, this.fine, lines, majorLines, this.plateAxes);
     this.plate.visible = this.gridOn !== false;
     plate.visible = !this.bgImage;
+    this.placeAxes();
     this.scene.add(this.plate);
     this.request();
+  }
+  /** The X / Y marker on the -X -Y corner of the printer bed when one is set, else of the drawn
+   *  plate, a little in from it: 40 mm arrows on a 220 mm bed, scaled with it, 20 to 60 mm. */
+  placeAxes() {
+    if (!this.plateAxes) return;
+    const [hw, hd] = this.bed ? [this.bed.w / 2, this.bed.d / 2] : this.planeHalf;
+    const s = Math.min(60, Math.max(20, Math.min(hw, hd) * 40 / 110)), m = s * 0.3;
+    this.plateAxes.scale.set(s, s, 1);
+    // 0.2 mm up: lower, the plate's own lines broke it into dots from a few hundred mm off
+    this.plateAxes.position.set(-hw + m, -hd + m, 0.2);
   }
 
   /** Cut along an axis at a position in mm (world), or axis null for no cut. */

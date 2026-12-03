@@ -24,6 +24,7 @@ export function startStep(t, partId) {
   const p = doc.top(partId);
   if (!p) return;
   if (p.locked) { status(`${p.name} is locked (Ctrl+L).`); return; }
+  if (t.appliesTo && !t.appliesTo(p)) { status(t.notFor?.(p) || `${t.title} does not work on this part.`); return; }
   step = { tool: t, partId, params: structuredClone(t.defaults || {}), face: null, seq: 0 };
   viewer.setHandles(null);
   const body = h('div'), statusEl = h('div'), prog = h('div', { class: 'prog', style: 'display:none' }, h('i'));

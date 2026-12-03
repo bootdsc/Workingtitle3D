@@ -80,7 +80,7 @@ try {
   const L = await labels();
   step('a group has Width, Depth, Height', ['Width', 'Depth', 'Height'].every(l => L.includes(l)), L.join(', '));
   await setField('Height', 30);
-  const scaleZ = () => page.$$eval('.inspector .field', fs => +fs.filter(f => f.querySelector('label').textContent === 'Z').pop()?.querySelector('input')?.value);
+  const scaleZ = () => page.$$eval('.inspector .trio', ts => +ts.find(t => t.querySelector('.sub').textContent.startsWith('Scale'))?.querySelectorAll('input')[2]?.value);
   step('typed height sets the group to 30 mm', (await dims())[2] === '30.00' && Math.abs(await scaleZ() - 150) < 1e-6, `${(await dims()).join(' x ')}, scale Z ${await scaleZ()} %`);
   const w0 = await fieldVal('Width');
   await setField('Width', 70);

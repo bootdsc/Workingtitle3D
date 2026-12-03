@@ -140,7 +140,7 @@ export let menubar;
 export const KEYS = [
   ['Mouse', [['Right drag', 'turn the view'], ['Ctrl + left drag', 'turn the view'], ['Middle drag', 'pan'], ['Wheel', 'zoom to the pointer'],
     ['Left drag on a part', 'move it'], ['Alt + drag', 'move a copy'], ['Left drag on empty space', 'select by box'], ['Shift + click', 'add to the selection']]],
-  ['View', [['F', 'fit the selection, or all', 'fit'], ['+  /  -', 'zoom', 'zoom'], ['Shift + F', 'slide along a face you click'], ['R (hold)', 'show the turn rings', 'rings'], ['T', 'measure between two points (Esc ends it)', 'measure']]],
+  ['View', [['F', 'fit the selection, or all', 'fit'], ['+  /  -', 'zoom', 'zoom'], ['Shift + F', 'slide along a face you click'], ['R (hold)', 'show the rotation rings', 'rings'], ['T', 'measure between two points (Esc ends it)', 'measure']]],
   ['Path (while it is open)', [['P', 'open or close Path', 'path'], ['V', 'pointer: select and move parts, Path stays open'], ['L / A / C / R', 'line, arc, circle, rectangle'], ['K', 'delete: click a stretch of a line to remove it; U takes it back'],['3', '3D frame on / off: a line under way joins the frame; off, flat again from its last point'],['E', 'edit the selected frame part\'s frame (3D frame or Pointer)'],['F', 'finish the line, open'],
     ['U', 'undo the last point'], ['X', 'cancel the line']]],
   ['3D frame (in Path)', [['Shift (hold)', 'move the mouse up or down: lift or lower the point'], ['D  /  F', 'draw / fill faces'], ['B', 'make solid'], ['N', 'end the strand, or fill the loop'], ['U', 'undo the last step'],

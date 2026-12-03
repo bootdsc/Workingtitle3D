@@ -107,18 +107,28 @@ export function showTab(v) {
   tabJustSet = true;
   tabs.set(v);
   for (const [k, el] of Object.entries(panes)) el.style.display = k === v ? '' : 'none';
-  openPartList(v === 'parts');
   renderParts();
   renderInspector();
 }
 export let partFly;
 export let partList;
+export let partPanelList;   // the same list inside the Parts tab, in the slot the shapes take on Shape tools
+export let partsHead;
+export let partFlyBtn;
 export let partFlyOpen = false;
 export function openPartList(on) {
   partFlyOpen = on;
   partFly.style.display = on ? '' : 'none';
+  if (partFlyBtn) { partFlyBtn.setAttribute('aria-pressed', String(on)); partFlyBtn.classList.toggle('go', on); }
   if (on) { renderParts(); placeFlyout(partFly, null); }
   placePathFly();   // the Path and color lists move beside the parts list, and back when it shuts
+}
+/** Up and down walk a parts list's rows. */
+function walkRows(e, list) {
+  const rows = [...list.querySelectorAll('.prow')], i = rows.indexOf(document.activeElement);
+  if (i < 0) return;
+  e.preventDefault(); e.stopPropagation();
+  rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))].focus();
 }
 export let fold;
 export let aside;
@@ -215,10 +225,18 @@ export function start4() {
 // whichever tab is showing.
 shapeOpts = h('div', { class: 'card shapeopts', style: 'display:none' });
 partOpts = h('div', { class: 'card shapeopts', style: 'display:none' });
-partsHint = h('div', { class: 'card' }, h('p', {}, 'Select a part in the view or in the list.'),
-  h('div', { class: 'row' }, button('Parts list', () => openPartList(true), { title: 'Open the list of parts beside the panel' })));
-// the Shapes card heads Shape tools only: Parts gives the part's panel the whole height
+// the top slot of each tab is one height: Shape tools holds the shapes, Parts the parts list, so
+// the part's options below start at the same place on both tabs and never move between them.
+// The large list beside the panel opens only from its button (or Parts pressed again).
+partPanelList = h('div', { class: 'parts', role: 'listbox', 'aria-label': 'Parts', 'aria-multiselectable': 'true' });
+partFlyBtn = button('Large list', () => openPartList(!partFlyOpen), { small: true, title: 'Open the parts list beside the panel, over the view (Parts tab pressed again does the same)' });
+partFlyBtn.setAttribute('aria-pressed', 'false');
+partsHead = h('span', {}, 'Parts');
+partsHint = h('div', { class: 'card topslot partslot' }, h('h3', {}, partsHead, h('span', { class: 'grow' }), partFlyBtn), partPanelList);
 shapesCard = card('Shapes', shapeGrid);
+shapesCard.classList.add('topslot');
+// the parts slot takes the shapes card's height (measured while Shape tools shows)
+new ResizeObserver(() => { const hgt = shapesCard.offsetHeight; if (hgt > 0) partsHint.style.height = hgt + 'px'; }).observe(shapesCard);
 panes = { shapes: h('div', { class: 'pane' }, shapesCard, shapeOpts),
   parts: h('div', { class: 'pane', style: 'display:none' }, partsHint, partOpts),
   keys: h('div', { class: 'pane', style: 'display:none' }, keysCard()) };
@@ -231,8 +249,7 @@ folders.recall('keystrip').then(v => { if (v) { set_keyStripOn(true); keyStrip.s
 tabs.classList.add('tabs');
 tabs.addEventListener('click', e => {
   if (app.classList.contains('folded')) fold.click();
-  // Parts again while on Parts: the list opens (or closes)
-  if (e.target.closest('button')?.dataset.v === 'parts' && curTab === 'parts' && !tabJustSet) openPartList(!partFlyOpen);
+  // the large parts list opens only from its own button in the Parts card, never from the tab
   tabJustSet = false;
 });
 
@@ -243,11 +260,9 @@ partList = h('div', { class: 'parts', role: 'listbox', 'aria-label': 'Parts', 'a
 partFly.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !e.target.closest('input')) { e.stopPropagation(); openPartList(false); tabs.querySelector('[data-v="parts"]')?.focus(); return; }
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-  const rows = [...partList.querySelectorAll('.prow')], i = rows.indexOf(document.activeElement);
-  if (i < 0) return;
-  e.preventDefault(); e.stopPropagation();
-  rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))].focus();
+  walkRows(e, partList);
 });
+partPanelList.addEventListener('keydown', e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') walkRows(e, partPanelList); });
 window.addEventListener('resize', () => { if (partFlyOpen) placeFlyout(partFly, null); placePathFly(); });
 // the arrow rolls the panel up to its tab row, and the view takes the width
 fold = h('button', { class: 'fold', title: 'Roll the panel up' }, '▴');

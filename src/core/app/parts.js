@@ -11,7 +11,7 @@ import { home } from './files.js';
 import { cornerFix, faceRegion, localBounds, onLattice, snapped, worldBox } from './geom.js';
 import { drawing, stopPath } from './path.js';
 import { pool } from './pool.js';
-import { curTab, inspector, moveStep, openPartList, partFly, partFlyOpen, partList, partOpts, partsHint, placeFlyout, shapeOpts, status } from './shell.js';
+import { curTab, inspector, moveStep, openPartList, partFly, partFlyOpen, partList, partOpts, partPanelList, partsHead, placeFlyout, shapeOpts, status } from './shell.js';
 import { SHAPES, lastDup, meshes, ready, set_lastDup } from './state.js';
 import { cancelStep, pickSceneFace, pickStepFace, pickWall, sceneStep, step } from './steps.js';
 import { measureClick, measureOn, setMeasure, snapBar, viewer } from './viewtools.js';
@@ -107,35 +107,44 @@ export let lastSelShown = '';
 export function renderParts() {
   const home = curTab === 'shapes' ? shapeOpts : partOpts;
   if (inspector.parentNode !== home) home.append(inspector);
-  partsHint.style.display = sel.length ? 'none' : '';
-  if (!partFlyOpen) return;
-  const focusedId = document.activeElement?.closest?.('.prow')?.dataset.id;
-  const rows = doc.parts.map(p => {
-    const on = sel.includes(p.id);
-    const tags = [p.hole ? 'hole' : 'solid', p.mode || '', p.hidden ? 'hidden' : '', p.locked ? 'locked' : '', p.kind === 'group' ? `${p.children.length} parts` : ''].filter(Boolean).join(' · ');
-    const row = h('button', { type: 'button', class: 'prow' + (on ? ' on' : '') + (p.hidden ? ' dim' : ''), role: 'option', 'aria-selected': String(on),
-      title: 'Click selects, Shift or Ctrl + click adds, double-click renames (or F2)', onclick: e => {
-        if (e.detail === 2 && !e.shiftKey && !e.ctrlKey) return renamePart(p, row);   // the first click may have redrawn the row
-        if (e.shiftKey || e.ctrlKey) setSel(on ? sel.filter(x => x !== p.id) : [...sel, p.id]);
-        else setSel([p.id]);
-      } }, h('span', { class: 'pn' }, h('span', { class: 'ptick' }, on ? '▸' : ''), p.name), h('span', { class: 'pt' }, tags));
-    row.dataset.id = p.id;
-    row.addEventListener('keydown', e => { if (e.key === 'F2') { e.preventDefault(); e.stopPropagation(); renamePart(p, row); } });
-    return row;
-  });
-  partList.replaceChildren(...rows);
-  if (!doc.parts.length) partList.append(h('p', {}, 'No parts yet.'));
   const n = doc.parts.length, ns = sel.length;
+  const key = sel.join();
+  lastSelShown = key;
+  // the list in the Parts tab (always) and the large one beside the panel (while open): the same rows
+  const fill = list => {
+    const focusedId = list.contains(document.activeElement) ? document.activeElement?.closest?.('.prow')?.dataset.id : null;
+    const top = list.scrollTop;   // emptying the list clamps it to 0: put it back after
+    list.replaceChildren(...doc.parts.map(p => partRow(p)));
+    list.scrollTop = top;
+    if (!n) list.append(h('p', {}, 'No parts yet.'));
+    if (focusedId) list.querySelector(`[data-id="${focusedId}"]`)?.focus({ preventScroll: true });
+    // a new selection (from the view too) scrolls its first row into sight
+    // (per list: a pick made while this list was not drawn is still new to it)
+    if (list.dataset.shown !== key) { list.dataset.shown = key; list.querySelector('.prow.on')?.scrollIntoView({ block: 'nearest' }); }
+  };
+  partsHead.textContent = `Parts (${ns ? ns + ' of ' : ''}${n})`;
+  if (curTab === 'parts') fill(partPanelList);
+  if (!partFlyOpen) return;
+  fill(partList);
   const all = button('All', () => setSel(doc.parts.filter(p => !p.hidden).map(p => p.id)), { small: true, title: 'Select every shown part (Ctrl+A)' });
   const noneB = button('None', () => setSel([]), { small: true, title: 'Select nothing (Esc)' });
   all.disabled = !n; noneB.disabled = !ns;
   partFly.replaceChildren(h('h3', {}, `Parts (${ns ? ns + ' of ' : ''}${n})`, h('span', { class: 'grow' }), button('Close', () => openPartList(false), { small: true })),
     h('div', { class: 'row' }, all, noneB), partList);
-  if (focusedId) partList.querySelector(`[data-id="${focusedId}"]`)?.focus({ preventScroll: true });
-  // a new selection (from the view too) scrolls its first row into sight
-  const key = sel.join();
-  if (key !== lastSelShown) { lastSelShown = key; partList.querySelector('.prow.on')?.scrollIntoView({ block: 'nearest' }); }
   placeFlyout(partFly, null);
+}
+function partRow(p) {
+  const on = sel.includes(p.id);
+  const tags = [p.hole ? 'hole' : 'solid', p.mode || '', p.hidden ? 'hidden' : '', p.locked ? 'locked' : '', p.kind === 'group' ? `${p.children.length} parts` : ''].filter(Boolean).join(' · ');
+  const row = h('button', { type: 'button', class: 'prow' + (on ? ' on' : '') + (p.hidden ? ' dim' : ''), role: 'option', 'aria-selected': String(on),
+    title: 'Click selects, Shift or Ctrl + click adds, double-click renames (or F2)', onclick: e => {
+      if (e.detail === 2 && !e.shiftKey && !e.ctrlKey) return renamePart(p, row);   // the first click may have redrawn the row
+      if (e.shiftKey || e.ctrlKey) setSel(on ? sel.filter(x => x !== p.id) : [...sel, p.id]);
+      else setSel([p.id]);
+    } }, h('span', { class: 'pn' }, h('span', { class: 'ptick' }, on ? '▸' : ''), p.name), h('span', { class: 'pt' }, tags));
+  row.dataset.id = p.id;
+  row.addEventListener('keydown', e => { if (e.key === 'F2') { e.preventDefault(); e.stopPropagation(); renamePart(p, row); } });
+  return row;
 }
 export function renamePart(p, row) {
   const input = h('input', { type: 'text', class: 'name-in', value: p.name, spellcheck: 'false' });
@@ -196,11 +205,37 @@ export function groupSel(mode = '') {
   const id = doc.group(editable(), mode);
   if (id) setSel([id]);
 }
+// the pieces the last Ungroup gave, and whether the "several are groups" hint was shown for them
+let lastOut = [], warned = false;
+const isGroup = id => { const k = doc.top(id)?.kind; return k === 'group' || k === 'array'; };
+
+/** Ungroup, again and again: each press takes the selected groups one level apart and selects the
+ *  pieces. When one piece is still a group the next press takes it apart. When several are, they
+ *  get white dashed edges and the next press only says so: click one (Shift+click for more) and
+ *  press Ungroup; pressing again on the whole set takes all of them apart. */
 export function ungroupSel() {
+  const ids = editable().filter(isGroup);
+  if (!ids.length) { status(sel.length ? 'Nothing to ungroup: select a group or an array.' : 'Select a group or an array to ungroup.'); return; }
+  const same = sel.length === lastOut.length && sel.every(id => lastOut.includes(id));
+  if (same && ids.length > 1 && !warned) {
+    warned = true;
+    viewer.setNested(ids, lastOut);
+    status(`${ids.length} of these pieces are groups (white dashed edges): click the one to take apart, Shift+click for more, then Ungroup. Ungroup again now takes all ${ids.length} apart.`);
+    return;
+  }
+  // groups still waiting from the step before keep their dashes while one of them is taken apart
+  const waiting = [...(viewer.nested || [])].filter(id => !ids.includes(id) && doc.top(id) && isGroup(id));
   const out = [];
-  for (const id of editable()) { const k = doc.top(id)?.kind; if (k === 'group' || k === 'array') out.push(...doc.ungroup(id)); }
-  if (out.length) setSel(out);
-  else status(sel.length ? 'Nothing to ungroup: select a group or an array.' : 'Select a group or an array to ungroup.');
+  for (const id of ids) out.push(...doc.ungroup(id));
+  // pieces not ungrouped stay selected with the new ones (a mixed selection keeps its loose parts)
+  const kept = sel.filter(id => !ids.includes(id) && doc.top(id));
+  lastOut = [...kept, ...out]; warned = false;
+  const left = out.filter(isGroup);
+  setSel(lastOut);
+  const marked = left.length > 1 || waiting.length ? [...left, ...waiting] : [];
+  viewer.setNested(marked, [...lastOut, ...waiting]);
+  status(`Ungrouped: ${out.length} pieces.` + (left.length === 1 ? ' One is still a group: Ungroup again takes it apart.'
+    : left.length > 1 ? ` ${left.length} are still groups (white dashed edges): click one, Shift+click for more, then Ungroup.` : ''));
 }
 
 // ---- lay flat: the face clicked goes down onto the plate ---------------------------------------
@@ -507,7 +542,8 @@ export function copySel() {
 export const clipTarget = e => !e.target.closest?.('input, textarea, [contenteditable]') && !document.querySelector('dialog[open]');
 export function paste() {
   if (!clipboard) return;
-  const parts = clipboard.parts.map(c => { const n = JSON.parse(JSON.stringify(c)); n.xform.pos[0] += 10; n.xform.pos[1] += 10; return n; });
+  // in place, like Duplicate: the copy keeps its alignment and the arrow keys slide it off
+  const parts = clipboard.parts.map(c => JSON.parse(JSON.stringify(c)));
   setSel(doc.importParts(parts, clipboard.blobs, `Paste ${parts.length}`));
 }
 export function set_facePlane(v) { facePlane = v; }

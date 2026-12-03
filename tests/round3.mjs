@@ -67,9 +67,13 @@ try {
   // copy and paste by key
   await click('.tabs button', 'Parts');
   const n0 = await parts();
+  const posNow = () => page.$$eval('.inspector .trio', ts => { const t = ts.find(t => t.querySelector('.sub span')?.textContent === 'Position, mm'); return t ? [...t.querySelectorAll('input')].map(i => i.value).join(',') : null; });
+  const pos0 = await posNow();
   await page.keyboard.down('Control'); await page.keyboard.press('c'); await page.keyboard.press('v'); await page.keyboard.up('Control');
   await sleep(600);
   step('Ctrl+C then Ctrl+V makes a copy', (await parts()) === n0 + 1, `${n0} -> ${await parts()} parts`);
+  const pos1 = await posNow();
+  step('the paste lands where the original is', pos0 !== null && pos1 === pos0, `${pos0} -> ${pos1}`);
 
   // the key strip
   step('key strip off at the start', !(await shown('.keystrip')));

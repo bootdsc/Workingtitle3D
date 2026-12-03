@@ -450,14 +450,24 @@ export async function local(part, ctx) {
   } else if (part.kind === 'group') {
     const solids = [], holes = [], owned = [], soups = [];
     let soupHole = false;
+    // a plain join (no holes, not intersect or hull): an open mesh's closed pieces join the
+    // solid too, so where it rests on or runs into another part no face is left doubled or
+    // inside (an open mesh beside a box on the plate left the box's floor as a skin under it)
+    const join = !part.mode && !part.children.some(c => c.hole);
+    const many = part.children.length > 1;
     for (const c of part.children) {
       const base = await local(c, ctx);
-      if (base.man) {
-        const m = place(base.man, c.xform);
-        if (m !== base.man) owned.push(m);   // a placed copy is ours to free; the cached base is not
+      const sp = join && many && base.soup ? openPieces(shapeKey(c), base.soup) : { man: null, soup: base.soup };
+      for (const b of [base.man, sp.man]) if (b) {
+        const m = place(b, c.xform);
+        if (m !== b) owned.push(m);   // a placed copy is ours to free; the cached base is not
         (c.hole ? holes : solids).push(m);
       }
-      if (base.soup) { soups.push({ tris: placeSoup(base.soup, c.xform), hole: !!c.hole, name: c.name }); if (c.hole) soupHole = true; }
+      if (sp.soup) {
+        soups.push({ tris: placeSoup(sp.soup, c.xform), hole: !!c.hole, name: c.name });
+        if (c.hole) soupHole = true;
+        if (join && many) note(`${c.name || 'A part'} is not fully closed: its open pieces are kept as they are, not joined to the rest. Repair in its options closes them.`);
+      }
     }
     const cutting = holes.length || soupHole || part.mode === 'intersect' || part.mode === 'hull';
     if (cutting && soups.length) {
@@ -606,6 +616,104 @@ function asShape(tris) {
     try { return { man: toManifold(tris), soup: null }; } catch { /* fall through: keep as is */ }
   }
   return { man: null, soup: tris };
+}
+/** An open part's triangles for a join: the pieces that close on their own as one solid, the
+ *  rest exactly as they were. Nothing is dropped, moved or rebuilt. Kept in the cache beside
+ *  the part, so moving another part of the group does not split it again. */
+function openPieces(key, tris) {
+  const k = key + '#pieces';
+  const hit = cache.get(k);
+  if (hit) { cache.delete(k); cache.set(k, hit); return hit; }
+  const { closed, open } = closedPieces(tris);
+  let man = null;
+  if (closed.length) {
+    // one solid, so an inward piece (a cavity) stays a cavity
+    try { man = toManifold(closed.length === 1 ? closed[0].tris : concat(closed.map(p => p.tris))); } catch {
+      // closed pieces that touch along an edge: join the outward ones, cut the inward ones
+      const out = [], cav = [];
+      for (const p of closed) {
+        const t = p.vol < 0 ? p.tris.slice() : p.tris;
+        if (p.vol < 0) flipAll(t);
+        try { (p.vol < 0 ? cav : out).push(toManifold(t)); } catch { open.push(p.tris); }
+      }
+      if (out.length) {
+        const u = M.Manifold.union(out);
+        if (cav.length) { const c = M.Manifold.union(cav); man = u.subtract(c); u.delete(); c.delete(); } else man = u;
+      } else { open.length = 0; open.push(tris); }   // nothing joins: all of it stays as it was
+      for (const m of [...out, ...cav]) m.delete();
+    }
+    // the solid must hold what its pieces hold (the engine dropped nothing); else keep it all as it was
+    const want = closed.reduce((s, p) => s + p.vol, 0);
+    if (man && !(man.volume() > 0 && Math.abs(man.volume() - want) <= 1e-4 * Math.abs(want) + 1e-6)) {
+      man.delete(); man = null; open.length = 0; open.push(tris);
+    }
+  }
+  const shape = { man, soup: open.length ? concat(open) : null };
+  remember(k, shape);
+  return shape;
+}
+
+/**
+ * Split triangles into pieces joined across edges exactly two faces share, and say which
+ * pieces are closed: every edge of the piece has one other face of the same piece on it,
+ * running the other way, and the piece holds volume. A stray face hung on an edge of a closed
+ * body (three faces on that edge) is its own open piece and leaves the body closed. Returns
+ * closed: [{tris, vol}] and open: [tris], the faces as they came, none left out.
+ */
+function closedPieces(tris) {
+  const { idx, nv } = weld(tris);
+  const nf = idx.length / 3;
+  // the faces round each point
+  const start = new Int32Array(nv + 1);
+  for (let i = 0; i < idx.length; i++) start[idx[i] + 1]++;
+  for (let v = 0; v < nv; v++) start[v + 1] += start[v];
+  const fill = start.slice(0, nv), list = new Int32Array(idx.length);
+  for (let i = 0; i < idx.length; i++) list[fill[idx[i]]++] = (i / 3) | 0;
+  const flat = new Uint8Array(nf);   // two corners welded into one: no edge to close on
+  for (let f = 0; f < nf; f++) { const a = idx[f * 3], b = idx[f * 3 + 1], c = idx[f * 3 + 2]; if (a === b || b === c || a === c) flat[f] = 1; }
+  // g runs the edge b -> a (the other way to a -> b): 1; a -> b: -1; does not hold it: 0
+  const runs = (g, a, b) => {
+    for (let c = 0; c < 3; c++) if (idx[g * 3 + c] === b) { const n = idx[g * 3 + (c + 1) % 3], p = idx[g * 3 + (c + 2) % 3]; return n === a ? 1 : p === a ? -1 : 0; }
+    return 0;
+  };
+  const par = new Int32Array(nf);
+  for (let f = 0; f < nf; f++) par[f] = f;
+  const find = x => { while (par[x] !== x) x = par[x] = par[par[x]]; return x; };
+  for (let f = 0; f < nf; f++) {
+    if (flat[f]) continue;
+    for (let c = 0; c < 3; c++) {
+      const a = idx[f * 3 + c], b = idx[f * 3 + (c + 1) % 3];
+      let n = 0, o = -1;
+      for (let j = start[a]; j < start[a + 1]; j++) { const g = list[j]; if (g !== f && !flat[g] && runs(g, a, b)) { n++; o = g; } }
+      if (n === 1) { const x = find(f), y = find(o); if (x !== y) par[x] = y; }
+    }
+  }
+  const bad = new Uint8Array(nf), vol = new Float64Array(nf);
+  for (let f = 0; f < nf; f++) {
+    const r = find(f);
+    if (flat[f]) { bad[r] = 1; continue; }
+    for (let c = 0; c < 3; c++) {
+      const a = idx[f * 3 + c], b = idx[f * 3 + (c + 1) % 3];
+      let n = 0, ok = true;
+      for (let j = start[a]; j < start[a + 1]; j++) {
+        const g = list[j];
+        if (g === f || flat[g] || find(g) !== r) continue;
+        const d = runs(g, a, b);
+        if (d) { n++; if (d < 0) ok = false; }
+      }
+      if (n !== 1 || !ok) { bad[r] = 1; break; }
+    }
+    const i = f * 9;
+    vol[r] += (tris[i] * (tris[i + 4] * tris[i + 8] - tris[i + 5] * tris[i + 7]) - tris[i + 1] * (tris[i + 3] * tris[i + 8] - tris[i + 5] * tris[i + 6]) + tris[i + 2] * (tris[i + 3] * tris[i + 7] - tris[i + 4] * tris[i + 6])) / 6;
+  }
+  const faces = new Map(), loose = [];
+  for (let f = 0; f < nf; f++) {
+    const r = find(f);
+    if (bad[r] || !(Math.abs(vol[r]) > 1e-9)) { loose.push(f); continue; }
+    const l = faces.get(r); if (l) l.push(f); else faces.set(r, [f]);
+  }
+  const pick = fs => { const out = new Float32Array(fs.length * 9); fs.forEach((f, j) => out.set(tris.subarray(f * 9, f * 9 + 9), j * 9)); return out; };
+  return { closed: [...faces].map(([r, fs]) => ({ tris: pick(fs), vol: vol[r] })), open: loose.length ? [pick(loose)] : [] };
 }
 function shapeTris(shape) {
   const parts = [];

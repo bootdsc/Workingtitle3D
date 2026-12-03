@@ -47,7 +47,15 @@ aside .tabrow .tabs { flex: 1; }
 .fold { width: 26px; height: 26px; padding: 0; background: var(--panel); color: var(--gray-lt); border: 1px solid var(--border);
   border-radius: 3px; cursor: pointer; font-size: 15px; line-height: 1; }
 .fold:hover { color: var(--glow); border-color: var(--green-dk); }
-.tabs button { padding: 5px 4px; white-space: nowrap; }
+/* the tabs read as tabs: no frame round them, each a raised top, the one open joined to its pane */
+aside > .tabrow { align-items: flex-end; border-bottom: 1px solid var(--border); margin: 4px 0 0; padding: 0 4px; }
+aside > .tabrow .fold { margin-bottom: 3px; }
+.seg.tabs { background: none; border: 0; padding: 0; gap: 2px; border-radius: 0; }
+.seg.tabs button { padding: 5px 4px 4px; white-space: nowrap; border: 1px solid var(--border); border-bottom: 0;
+  border-radius: 5px 5px 0 0; background: var(--black); color: var(--gray); margin-bottom: -1px; }
+.seg.tabs button:hover { background: var(--hex-hover); color: var(--gray-lt); }
+.seg.tabs button.on { background: var(--bg); color: var(--glow); box-shadow: inset 0 2px 0 var(--glow);
+  border-color: var(--border); padding-bottom: 5px; }
 .pane { flex: 1; min-height: 0; overflow-y: auto; padding: 4px; display: flex; flex-direction: column; gap: 4px; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; padding: 5px 6px; }
 .card h3 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--gray); text-transform: uppercase;
@@ -341,6 +349,17 @@ dialog .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12
 .flyout h3 .btn { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .flyout .parts, .flyout .clist { overflow-y: auto; min-height: 0; flex: 1; margin-top: 4px; }
 .flyout .row { margin-top: 2px; }
+/* the slot at the top of each tab: the shape grid, or the parts list in a card of the same height,
+   so the part options below start at the same place on both tabs */
+.partslot { display: flex; flex-direction: column; min-height: 0; overflow: hidden; box-sizing: border-box; }
+.partslot > .parts { flex: 1; min-height: 0; overflow-y: auto; }
+.partslot h3 .btn { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.topslot { flex: none; }
+/* nothing selected: the part options stay, greyed */
+.inspector.idle .trio, .inspector.idle .seg, .inspector.idle .pairrow, .inspector.idle .slider, .inspector.idle .infobox { opacity: .55; }
+.inspector .idlenote { color: var(--gray-lt); }
+.viewbtn.off, .viewbtn.off:hover { color: var(--gray); border-style: dashed; background: var(--panel); box-shadow: none; cursor: default; }
+.ringsbtn.off .ico { opacity: .6; }
 .prow .ptick { display: inline-block; width: 12px; color: var(--glow); }
 .prow .pn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clist { display: flex; flex-direction: column; gap: 1px; }

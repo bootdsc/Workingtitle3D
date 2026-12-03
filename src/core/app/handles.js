@@ -9,16 +9,26 @@ import { past, renderInspector } from './inspector.js';
 import { moveStep, status } from './shell.js';
 import { holdView, meshes } from './state.js';
 import { sceneStep, step } from './steps.js';
-import { ringsHeld, rotateOn, view, viewer } from './viewtools.js';
+import { ringsHeld, rotateOn, setRingsWhy, view, viewer } from './viewtools.js';
 const { h, mm } = ui;
 
 /** Handles on the one selected part, or on the box around several (none locked, no step or
  *  history view under way). */
 export function showHandles() {
-  const free = sel.length && !step && !sceneStep && !past && sel.every(id => doc.top(id) && !doc.top(id).locked);
-  if (free && sel.length === 1) viewer.setHandles(sel[0]);
-  else if (free) viewer.setHandleBox([...sel]);
+  const why = handlesWhy();
+  if (!why && sel.length === 1) viewer.setHandles(sel[0]);
+  else if (!why) viewer.setHandleBox([...sel]);
   else viewer.setHandles(null);
+  setRingsWhy(sel.length ? why : '');   // with nothing selected the switch still sets the mode for the next part
+}
+/** Why the handles and rings cannot show now, in words; '' when they can. */
+export function handlesWhy() {
+  if (!sel.length) return 'Select a part first.';
+  if (step || sceneStep) return `Rotation is off while the ${(step || sceneStep).tool?.title || 'step'} card is open: Apply or Cancel it first.`;
+  if (past) return 'Rotation is off while History shows an earlier form: let go of the slider or press Esc.';
+  if (sel.some(id => !doc.top(id))) return 'Still building.';
+  if (sel.some(id => doc.top(id).locked)) return 'Rotation is off on a locked part: Ctrl+L unlocks it.';
+  return '';
 }
 
 // ---- handles: size, lift, turn -----------------------------------------------------------------
@@ -69,11 +79,11 @@ export function multiCommit(r) {
   doc.update([...r.out.keys()], r.label, q => { const x = r.out.get(q.id); q.params = x.part.params; q.xform = x.part.xform; });
 }
 /** A typed size for several parts: the same stretch as a handle, from the middle and the bottom. */
-export function multiSize(axis, size) {
+export function multiSize(axis, size, keep = false) {
   multiHandle('start');
   const d = hdrag;
   hdrag = null;
-  if (d) multiCommit(multiResult(d, { kind: 'size', axis, side: 0, exact: true, size }, { shiftKey: false }));
+  if (d) multiCommit(multiResult(d, { kind: "size", axis, side: 0, exact: true, size }, { shiftKey: keep }));
 }
 export function multiResult(d, h, e) {
   const { box: B, ps, lbs } = d, out = new Map(), n = ps.length;

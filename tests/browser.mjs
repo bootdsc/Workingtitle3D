@@ -215,6 +215,7 @@ try {
 
   // the parts list: a flyout left of the panel; double-click renames in place; Close shuts
   // it and the Parts tab opens it again; All and None select
+  await click('.partslot .btn', 'Large list');
   const pf = await page.evaluate(() => { const f = document.querySelector('.partfly'), a = document.querySelector('aside'); return f.style.display !== 'none' && f.getBoundingClientRect().right <= a.getBoundingClientRect().left; });
   await (await page.$('.prow.on')).click({ count: 2 });
   await page.waitForSelector('.parts > input.name-in');
@@ -225,14 +226,14 @@ try {
   const renamed = (await parts()).some(t => t.includes('Lid'));
   await click('.partfly .btn', 'Close');
   const shut = await page.$eval('.partfly', e => e.style.display === 'none');
-  await click('.tabs button', 'Parts');
+  await click('.partslot .btn', 'Large list');
   const back = await page.$eval('.partfly', e => e.style.display !== 'none');
   await click('.partfly .btn', 'All');
   await sleep(300);
-  const nAll = await page.$$eval('.prow.on', r => r.length);
+  const nAll = await page.$$eval('.partfly .prow.on', r => r.length);
   await click('.partfly .btn', 'None');
   await sleep(300);
-  const nNone = await page.$$eval('.prow.on', r => r.length);
+  const nNone = await page.$$eval('.partfly .prow.on', r => r.length);
   step('parts list beside the panel, rename, close, reopen, all, none', pf && renamed && shut && back && nAll === 2 && nNone === 0, `beside ${pf}, renamed ${renamed}, shut ${shut}, back ${back}, all ${nAll}, none ${nNone}`);
   for (const r of await page.$$('.prow')) if ((await r.evaluate(n => n.textContent)).includes('Lid')) { await r.click(); break; }
   await sleep(300);
@@ -366,33 +367,33 @@ try {
   await page.keyboard.up('r'); await sleep(200);
   const ringsGone = await page.evaluate(() => !document.getElementById('view').viewer.ringsOn);
   step('rings hidden until R is held, gone after', ringsOff && ringsGone);
-  const rz = await fv('Z');
+  const rz = await page.evaluate(() => +[...document.querySelectorAll('.inspector .trio')].find(t => t.querySelector('.sub')?.textContent.startsWith('Rotation'))?.querySelectorAll('.trio-row input')[2]?.value);
   step('Z ring turns in 15 degree steps', Math.abs(Math.abs(rz) - 90) < 1e-3, `rotation Z ${rz}`);
   await shot('5c-handles');
-  // the Turn rings button: lit and the rings on until pressed again, through a change of part
+  // the Rotation button: lit and the rings on until pressed again, through a change of part
   const ringState = () => page.evaluate(() => {
-    const b = [...document.querySelectorAll('.inspector .btn')].find(n => n.textContent === 'Turn rings');
-    const i = document.querySelector('.overlay.tl .viewbtn[aria-label="Turn rings"]');
+    const b = [...document.querySelectorAll('.inspector .btn')].find(n => n.textContent === 'Rotation');
+    const i = document.querySelector('.overlay.tl .viewbtn[aria-label="Rotation"]');
     return { on: document.getElementById('view').viewer.ringsOn, lit: !!b?.classList.contains('go'), found: !!b, icon: !!i, iconLit: !!i?.classList.contains('on') };
   });
-  await click('.inspector .btn', 'Turn rings'); await sleep(200);
+  await click('.inspector .btn', 'Rotation'); await sleep(200);
   const rOn = await ringState();
   await addShape('Cylinder'); await sleep(600);
   const rKept = await ringState();
-  await click('.inspector .btn', 'Turn rings'); await sleep(200);
+  await click('.inspector .btn', 'Rotation'); await sleep(200);
   const rOff = await ringState();
   await keys('Control', 'z'); await sleep(500);   // the cylinder away again: later steps count parts
-  step('Turn rings button: lit while on, stays on for another part, off when pressed again',
+  step('Rotation button: lit while on, stays on for another part, off when pressed again',
     rOn.on && rOn.lit && rKept.on && rKept.lit && !rOff.on && !rOff.lit, JSON.stringify({ rOn, rKept, rOff }));
   // the same switch as an icon under the view buttons: it lights with the panel button
-  step('Turn rings icon: in the view bar and lit with the panel button',
+  step('Rotation icon: in the view bar and lit with the panel button',
     rOn.icon && rOn.iconLit && rKept.iconLit && !rOff.iconLit, JSON.stringify({ icon: rOn.icon, lit: [rOn.iconLit, rKept.iconLit, rOff.iconLit] }));
   // and the icon itself turns them on
-  await page.click('.overlay.tl .viewbtn[aria-label="Turn rings"]'); await sleep(200);
+  await page.click('.overlay.tl .viewbtn[aria-label="Rotation"]'); await sleep(200);
   const rIcon = await ringState();
-  await page.click('.overlay.tl .viewbtn[aria-label="Turn rings"]'); await sleep(200);
+  await page.click('.overlay.tl .viewbtn[aria-label="Rotation"]'); await sleep(200);
   const rIconOff = await ringState();
-  step('Turn rings icon switches them, and the panel button follows',
+  step('Rotation icon switches them, and the panel button follows',
     rIcon.on && rIcon.lit && rIcon.iconLit && !rIconOff.on && !rIconOff.lit && !rIconOff.iconLit, JSON.stringify({ rIcon, rIconOff }));
 
   // edge shaper on one picked wall: a fresh 20 mm box, fillet the top edge of its front wall only

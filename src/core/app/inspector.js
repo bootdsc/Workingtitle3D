@@ -56,16 +56,18 @@ export function renderInspector(live = null) {
   selCount.style.display = sel.length > 1 ? '' : 'none';
   // a scene tool picks faces on any parts, so it may run with nothing selected: its card still
   // needs somewhere to sit, and it is all the panel shows until something is selected
-  const hide = !sel.length;
-  shapeOpts.style.display = hide && !sceneStep || curTab !== 'shapes' ? 'none' : '';
-  partOpts.style.display = hide && !sceneStep || curTab !== 'parts' ? 'none' : '';
-  if (hide && sceneStep) {
+  shapeOpts.style.display = curTab !== 'shapes' ? 'none' : '';
+  partOpts.style.display = curTab !== 'parts' ? 'none' : '';
+  inspector.style.display = '';
+  inspector.classList.toggle('idle', !sel.length && !sceneStep);
+  if (!sel.length && sceneStep) {
     inspectorFor = null;
-    inspector.style.display = '';
     inspector.replaceChildren(stepCard);
     return;
   }
-  if (hide) { inspector.style.display = 'none'; inspectorFor = null; return; }
+  // nothing selected: the same sections as for one part, empty and greyed, so nothing pops in
+  // and out as parts are picked and let go
+  if (!sel.length) { if (inspectorFor !== '') { inspectorFor = ''; inspector.replaceChildren(...idleBody()); } return; }
   const key = sel.join();
   if (!live && inspectorFor === key && inspector.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)) return;
   inspectorFor = key;
@@ -84,14 +86,14 @@ export function renderInspector(live = null) {
         const ids = editable();
         if (ids.length) doc.update(ids, `Color ${ids.length} parts: ${colorName(hex)}`, q => { if (hex) q.color = hex; else delete q.color; q.hole = false; });
       }), ui.tip(ui.check('Hide other parts', pastHideOthers, v => { pastHideOthers = v; viewer.solo(v ? [...sel] : null); }), 'Show only these parts in the view while they are selected')),
-      groupRow(),
+      h('div', { class: 'sub' }, 'Combine'), groupRow(),
       // the box around them all: typed sizes stretch them as the handles do; the rings turn them together
       ...(() => {
         // while their meshes build the sizes are not known yet: the same rows, empty, so nothing below moves
         const b = viewer.bounds(sel);
         const sz = b ? b.getSize(new Vector3()).toArray() : [0, 0, 0];
-        return [trio('Size, mm', ['Width', 'Depth', 'Height'].map((label, i) => mini(ui.numfield(label, b ? +sz[i].toFixed(4) : '', '', v => { if (v > 0) multiSize(i, v); },
-          { min: 0.0001, step: moveStep, lazy: true, digits: 4 }), 'WDH'[i]))), h('div', { class: 'row' }, ringsButton())];
+        return [trio('Size, mm', ['Width', 'Depth', 'Height'].map((label, i) => mini(ui.numfield(label, b ? +sz[i].toFixed(4) : '', '', v => { if (v > 0) multiSize(i, v, keepProp); },
+          { min: 0.0001, step: moveStep, lazy: true, digits: 4 }), 'WDH'[i]))), keepBox(), h('div', { class: 'row' }, ringsButton())];
       })(),
       h('div', { class: 'sub' }, 'Align'),
       ...['X', 'Y', 'Z'].map((a, i) => h('div', { class: 'row align' }, h('span', { class: 'axis' }, a),
@@ -113,7 +115,10 @@ export function renderInspector(live = null) {
   const hideOthers = ui.tip(ui.check('Hide other parts', pastHideOthers, v => { pastHideOthers = v; viewer.solo(v ? p.id : null); if (past) scrubTo(past.k); }), 'Show only this part in the view while it is selected');
   // Color always shows; picking one on a hole makes it solid in the same step (no extra click)
   body.push(h('div', { class: 'pairrow' }, colorPicker(p.color, hex => upd(`${p.name} color: ${colorName(hex)}${p.hole ? ', solid' : ''}`, q => { if (hex) q.color = hex; else delete q.color; q.hole = false; })), hideOthers));
-  body.push(groupRow());
+  body.push(h('div', { class: 'sub' }, 'Combine'), groupRow());
+  // what only this kind of part has (a path's inside, text, a thread's size, a box's corner radius)
+  // goes after the Steps buttons, so the controls every part shares sit at the same place for every part
+  const own = [];
   // history of this part: each form it has had (shape, sizes, steps, turn, scale), not where
   // it has been. Dragging shows that form where the part is now; letting go sets it (one undo
   // step). Later forms stay in the list, so it can be stepped forward again.
@@ -155,7 +160,7 @@ export function renderInspector(live = null) {
       b.addEventListener('click', e => { e.stopImmediatePropagation(); status(why); }, true);   // capture: before the button's own pick
       ui.tip(b, why);
     }
-    body.push(ui.tip(h('div', { class: 'sub' }, 'Inside'), 'Hollow: the line alone. Fill: the inside solid. Clear: the inside cuts a hole in what it sits on (in a group).'), inside);
+    own.push(ui.tip(h('div', { class: 'sub' }, 'Inside'), 'Hollow: the line alone. Fill: the inside solid. Clear: the inside cuts a hole in what it sits on (in a group).'), inside);
   }
   if (p.kind === 'text') {
     // the words, then the letters' own sizes; sliders stretch and space them
@@ -170,13 +175,13 @@ export function renderInspector(live = null) {
     const send = () => { clearTimeout(wait); const v = ta.value; if (v !== doc.top(p.id)?.params.text) { upd(`${p.name}: text`, q => { q.params.text = v; }); kept(); } };
     ta.addEventListener('input', () => { clearTimeout(wait); live('text', ta.value); wait = setTimeout(send, 500); });
     ta.addEventListener('change', send);
-    body.push(h('div', { class: 'sub' }, 'Text'), ta);
+    own.push(h('div', { class: 'sub' }, 'Text'), ta);
     const miss = [...new Set([...P.text].filter(c => c !== '\n' && !hasGlyph(c)))];
-    if (miss.length) body.push(h('div', { class: 'note' }, `Left out: ${miss.join(' ')}`));
+    if (miss.length) own.push(h('div', { class: 'note' }, `Left out: ${miss.join(' ')}`));
     const set = (k, label) => v => { upd(`${p.name}: ${label.toLowerCase()} ${v}`, q => { q.params[k] = v; }); kept(); };
     const num = (k, label, o) => ui.numfield(label, P[k], 'mm', set(k, label), { lazy: true, digits: 3, ...o });
     const sl = (k, label, unit, o) => ui.slider(label, P[k], unit, o, v => live(k, v), set(k, label));
-    body.push(num('size', 'Size', { min: 0.0001, step: 1 }), num('h', 'Height', { min: 0.0001, step: 0.5 }),
+    own.push(num('size', 'Size', { min: 0.0001, step: 1 }), num('h', 'Height', { min: 0.0001, step: 0.5 }),
       ui.tip(sl('width', 'Line width', 'mm', { min: 0.2, max: Math.max(4, +(P.size / 2).toFixed(1)), step: 0.05, digits: 2, limits: [0.0001, Infinity] }),
         'Grows or shrinks every stroke about its centre line.'),
       sl('spacing', 'Letter spacing', 'mm', { min: -2, max: 10, step: 0.1, digits: 2, limits: [-Infinity, Infinity] }),
@@ -185,7 +190,7 @@ export function renderInspector(live = null) {
       sl('sy', 'Stretch up', '%', { min: 20, max: 400, step: 1, limits: [0.0001, Infinity] }),
       ui.check('Vertical', P.vertical, v => { upd(`${p.name}: ${v ? 'vertical' : 'across'}`, q => { q.params.vertical = v; }); kept(); }));
     if (wrap?.id === p.id) {
-      body.push(h('div', { class: 'sub' }, `On ${doc.top(wrap.target)?.name || 'a part'}`),
+      own.push(h('div', { class: 'sub' }, `On ${doc.top(wrap.target)?.name || 'a part'}`),
         seg([['emboss', 'Emboss'], ['deboss', 'Deboss']], wrap.mode, v => { wrap.mode = v; if (wrap.slant) refreshFlat(); else reformSoon(); }),
         ui.slider('Turn', wrap.rot, 'deg', { min: -180, max: 180, step: 1, limits: [-Infinity, Infinity] }, v => { wrap.rot = v; reformSoon(); }, v => { wrap.rot = v; reformSoon(); if (wrap.slant) refreshFlat(true); }),
         ui.tip(ui.slider('Spiral', wrap.spiral, 'deg', { min: -60, max: 60, step: 1, limits: [-80, 80] }, v => { wrap.spiral = v; reformSoon(); }),
@@ -196,11 +201,13 @@ export function renderInspector(live = null) {
           'Undersides of the letters (and the ceilings of cut-in letters) at 45 deg, so text on a wall prints without supports.'),
         h('div', { class: 'row' }, button('Done', () => finishWrap(), { go: true }), button('Cancel', () => cancelWrap())));
     } else {
-      body.push(h('div', { class: 'row' }, button('Wrap onto a part', () => startWrapPick(p.id), { title: 'Bend the text onto another part: click where it goes, then press and drag to move it' })));
+      own.push(h('div', { class: 'row' }, button('Wrap onto a part', () => startWrapPick(p.id), { title: 'Bend the text onto another part: click where it goes, then press and drag to move it' })));
     }
   }
-  if (p.flat) body.push(h('div', { class: 'row' }, button('Flat text again', () => flatAgain(p.id), { title: 'Back to the flat text, before it was wrapped' })));
+  if (p.flat) own.push(h('div', { class: 'row' }, button('Flat text again', () => flatAgain(p.id), { title: 'Back to the flat text, before it was wrapped' })));
   // a fit group's params are its settings and its picked faces, not sizes: it draws its own below
+  let sizeRow = null;
+  const rest = [];
   if (p.params && p.kind !== 'text' && p.mode !== 'fit' && p.kind !== 'array') {
     // sizes added to a shape since the part was made (a box's corner radius) show at their default
     const P = shownParams(p.kind, p.params);
@@ -217,73 +224,83 @@ export function renderInspector(live = null) {
         h('option', { value: '' }, cur ? 'Custom' : 'Custom size'), ...METRIC.map(x => h('option', { value: x.name, selected: x.name === cur }, x.name)));
       if (!cur) sizeSel.value = '';
       sizeSel.addEventListener('change', () => { if (sizeSel.value) upd(`${p.name}: ${sizeSel.value}`, q => Object.assign(q.params, metricParams(p.kind, sizeSel.value))); });
-      body.push(ui.tip(h('div', { class: 'field' }, h('label', {}, 'Metric size'), sizeSel), 'Sets the diameter and the standard coarse pitch (and the hex size) for that size. The sizes below can still be typed.'));
+      own.push(ui.tip(h('div', { class: 'field' }, h('label', {}, 'Metric size'), sizeSel), 'Sets the diameter and the standard coarse pitch (and the hex size) for that size. The sizes below can still be typed.'));
     }
     // a box's three sizes on one row
     const xyz = ['x', 'y', 'z'].every(k => typeof P[k] === 'number');
-    if (xyz) body.push(trio('Size, mm', ['x', 'y', 'z'].map((k, i) => mini(pf(k, P[k], false, ''), 'WDH'[i]))));
+    const sizeBox = (k, i) => {
+      // the lock on: one size typed scales all three by the same factor
+      const f = ui.numfield(word(k), P[k], '', nv => { if (!(nv > 0) || !(P[k] > 0)) return; const r = nv / P[k];
+        upd(`${p.name}: all sizes x${+r.toFixed(4)}`, q => { for (const a of ['x', 'y', 'z']) q.params[a] = +(q.params[a] * r).toFixed(6); }); },
+        { min: 0.0001, step: 1, lazy: true, digits: 4 });
+      return SHAPE_TIPS[k] ? ui.tip(f, SHAPE_TIPS[k]) : f;
+    };
+    if (xyz) sizeRow = trio('Size, mm', ['x', 'y', 'z'].map((k, i) => mini(keepProp ? sizeBox(k, i) : pf(k, P[k], false, ''), 'WDH'[i])));
     for (const [k, v] of Object.entries(P)) {
       if (typeof v === 'boolean' && p.kind !== 'path') {   // a switch: a box to tick (text's Vertical has its own)
         const c = ui.check(word(k), v, nv => upd(`${p.name}: ${word(k).toLowerCase()} ${nv ? 'on' : 'off'}`, q => { q.params[k] = nv; }));
-        body.push(SHAPE_TIPS[k] ? ui.tip(c, SHAPE_TIPS[k]) : c);
+        rest.push(SHAPE_TIPS[k] ? ui.tip(c, SHAPE_TIPS[k]) : c);
         continue;
       }
       if (typeof v !== 'number') continue;   // a path's points, closed and inside are not sizes
       if (p.kind === 'path' && k === 'h') continue;   // its height is under Size, with width and depth
       if (xyz && (k === 'x' || k === 'y' || k === 'z')) continue;
-      body.push(pf(k, v, FACET_KEYS.has(k)));
+      rest.push(pf(k, v, FACET_KEYS.has(k)));
     }
   }
-  if (p.kind === 'array') body.push(...arrayBlock(p, upd));
+  // Size, then Scale, then the lock that holds both together: on every kind, in this order
+  if (!sizeRow) {
+    const lb = m && boundsOf(m), sc = (p.view || p.xform).scale;
+    sizeRow = trio('Size, mm', ['Width', 'Depth', 'Height'].map((label, i) => {
+      const cur = lb ? (lb.hi[i] - lb.lo[i]) * Math.abs(sc[i]) : null;
+      return mini(ui.numfield(label, cur == null ? '' : +cur.toFixed(4), '', v => {
+        const q0 = doc.top(p.id);
+        if (!q0 || !lb || !(v > 0) || !(cur > 0)) return;
+        const r = handleResult({ p: q0, lb }, { kind: 'size', axis: i, side: 0, exact: true, size: v }, { shiftKey: keepProp });
+        if (!r.same && !lock) holdView.set(p.id, r.view);
+        if (!r.same) upd(r.label, q => { q.params = r.part.params; q.xform = r.part.xform; });
+      }, { min: 0.0001, step: moveStep, lazy: true, digits: 4 }), 'WDH'[i]);
+    }));
+  }
+  body.push(sizeRow,
+    trio('Scale, %', ['X', 'Y', 'Z'].map((a, i) => mini(ui.numfield(a, +(p.xform.scale[i] * 100).toFixed(4), '', v => upd(`Scale ${p.name}`, q => {
+      if (!(v > 0)) return;
+      const s0 = q.xform.scale, f = v / 100 / s0[i];
+      q.xform.scale = keepProp ? s0.map(x => +(x * f).toFixed(6)) : s0.map((x, j) => (j === i ? v / 100 : x));
+      q.xform = snapped(q, q.xform);
+    }), { min: 0.0001, step: 10, lazy: true, digits: 4 }), a))),
+    keepBox());
+  own.push(...rest);
+  if (p.kind === 'array') own.push(...arrayBlock(p, upd));
   if (p.kind === 'group' && p.mode === 'fit' && p.children?.length > 1) {
     const prm = p.params || {};
-    body.push(h('div', { class: 'sub' }, `Fitted into ${p.children[0].name}`));
-    body.push(ui.tip(ui.numfield('Least weld', prm.contact ?? 0, 'mm2',
+    own.push(h('div', { class: 'sub' }, `Fitted into ${p.children[0].name}`));
+    own.push(ui.tip(ui.numfield('Least weld', prm.contact ?? 0, 'mm2',
       v => upd(`${p.name}: least weld ${v} mm2`, q => { q.params = { ...q.params, contact: v }; }), { min: 0, step: 1, digits: 1, lazy: true }),
       'The cut face lands on the other part exactly, so its area is the weld. Under this it says so: a part hanging on a few mm2 breaks off.'));
     // a group's children cannot be picked in the view, so the fitted part is moved from here;
     // the cut follows at once, which is the whole use of a fit group
     for (const k of p.children.slice(1)) {
-      body.push(ui.tip(trio(`${k.name}, mm`, ['X', 'Y', 'Z'].map((a, i) => mini(ui.numfield(a, +k.xform.pos[i].toFixed(4), '',
+      own.push(ui.tip(trio(`${k.name}, mm`, ['X', 'Y', 'Z'].map((a, i) => mini(ui.numfield(a, +k.xform.pos[i].toFixed(4), '',
         v => { if (lock) { status(`${p.name} is locked (Ctrl+L).`); return; } doc.updateChild(k.id, `Move ${k.name} in ${p.name}`, q => { const pos = [...q.xform.pos]; pos[i] = +v.toFixed(6); q.xform = { ...q.xform, pos }; }); },
         { step: moveStep, lazy: true, digits: 3 }), a))), `Where ${k.name} sits inside the group. Move it and the cut is made again.`));
     }
   }
   // wrapped text locked to its part says so here (Ungroup in the row at the top unlocks it too)
-  if (p.kind === 'group') { const lockRow = textLockRow(p); if (lockRow) body.push(lockRow); }
-  if (p.frame && path3dOn) body.push(h('div', { class: 'row' }, button('Edit frame', () => editFrame(doc.top(p.id)), { title: 'Its 3D frame back in Path, where the part is now: add to it, then Make solid updates this part' })));
-  // typed sizes for imports, groups and paths (shapes have their own sizes above): the same change
-  // as the size handles, kept exactly as typed
-  if (m && (p.kind === 'mesh' || p.kind === 'group' || p.kind === 'array' || p.kind === 'path' || p.kind === 'text')) {
-    const lb = boundsOf(m), sc = (p.view || p.xform).scale;
-    body.push(trio('Size, mm', ['Width', 'Depth', 'Height'].map((label, i) => {
-      const cur = (lb.hi[i] - lb.lo[i]) * Math.abs(sc[i]);
-      return mini(ui.numfield(label, +cur.toFixed(4), '', v => {
-        const q0 = doc.top(p.id);
-        if (!q0 || !(v > 0) || !(cur > 0)) return;
-        const r = handleResult({ p: q0, lb }, { kind: 'size', axis: i, side: 0, exact: true, size: v }, {});
-        if (!r.same && !lock) holdView.set(p.id, r.view);
-        if (!r.same) upd(r.label, q => { q.params = r.part.params; q.xform = r.part.xform; });
-      }, { min: 0.0001, step: moveStep, lazy: true, digits: 4 }), 'WDH'[i]);
-    })));
-  }
+  if (p.kind === 'group') { const lockRow = textLockRow(p); if (lockRow) own.push(lockRow); }
+  if (p.frame && path3dOn) own.push(h('div', { class: 'row' }, button('Edit frame', () => editFrame(doc.top(p.id)), { title: 'Its 3D frame back in Path, where the part is now: add to it, then Make solid updates this part' })));
+  // where the part really is: its middle in X and Y, its lowest point in Z (0 = on the plate)
+  const wb = worldBox(p, p.view || p.xform);
+  const at = wb ? [(wb.min.x + wb.max.x) / 2, (wb.min.y + wb.max.y) / 2, wb.min.z] : null;
+  body.push(ui.tip(trio('Position, mm', [['Center X', 0], ['Center Y', 1], ['Bottom Z', 2]].map(([label, i]) => mini(ui.numfield(label, at ? +at[i].toFixed(4) : '', '',
+    v => { if (at) upd(`Move ${p.name}`, q => { q.xform.pos[i] = +(q.xform.pos[i] + v - at[i]).toFixed(6); q.xform = snapped(q, q.xform); }); }, { step: moveStep, lazy: true, digits: 3 }), 'XYZ'[i]))),
+    'X and Y: the middle of the part. Z: its lowest point (0 is on the plate).'));
   body.push(trio('Rotation, deg', ['X', 'Y', 'Z'].map((a, i) => mini(ui.numfield(a, p.xform.rot[i], '',
     v => upd(`Rotate ${p.name}`, q => { const r = [...q.xform.rot]; r[i] = v; q.xform = rotated(q, r); }), { step: 15, lazy: true, digits: 3 }), a))),
     h('div', { class: 'row' }, ringsButton(), button('Lay flat', () => startLayFlat(), { small: true, title: 'Click a face of this part and it turns that face down onto the plate (N steps through its flat faces, largest first)' })),
+    h('div', { class: 'sub' }, 'Copies'),
     h('div', { class: 'row' }, button('Array', () => arraySel(), { small: true, title: 'Copies in a line, a grid or a ring, kept as one part whose counts and spacing stay editable (Ctrl+Shift+A)' }),
       button('Mirror copy', () => mirrorCopySel(0), { small: true, title: 'A mirrored copy beside it on the right (Edit > Mirror copy has front, back and above)' })));
-  if (!p.params || p.xform.scale.some(v => v !== 1)) {
-    body.push(trio('Scale, %', ['X', 'Y', 'Z'].map((a, i) => mini(ui.numfield(a, p.xform.scale[i] * 100, '', v => upd(`Scale ${p.name}`, q => { q.xform.scale[i] = v / 100; q.xform = snapped(q, q.xform); }), { min: 0.0001, step: 10, lazy: true, digits: 4 }), a))));
-  }
-  // where the part really is: its middle in X and Y, its lowest point in Z (0 = on the plate).
-  // Last of the boxes: the least used.
-  const wb = worldBox(p, p.view || p.xform);
-  if (wb) {
-    const at = [(wb.min.x + wb.max.x) / 2, (wb.min.y + wb.max.y) / 2, wb.min.z];
-    body.push(ui.tip(trio('Position, mm', [['Center X', 0], ['Center Y', 1], ['Bottom Z', 2]].map(([label, i]) => mini(ui.numfield(label, +at[i].toFixed(4), '',
-      v => upd(`Move ${p.name}`, q => { q.xform.pos[i] = +(q.xform.pos[i] + v - at[i]).toFixed(6); q.xform = snapped(q, q.xform); }), { step: moveStep, lazy: true, digits: 3 }), 'XYZ'[i]))),
-      'X and Y: the middle of the part. Z: its lowest point (0 is on the plate).'));
-  }
   // steps
   body.push(h('div', { class: 'sub' }, 'Steps'));
   (p.ops || []).forEach((op, i) => {
@@ -302,6 +319,7 @@ export function renderInspector(live = null) {
   })));
   // a tool's settings open right here, under the button that opened them
   if ((step && step.partId === p.id) || sceneStep) body.push(stepCard);
+  if (own.length) body.push(h('div', { class: 'sub' }, p.mode === 'fit' ? 'Fit' : p.kind === 'group' ? 'Group' : p.kind ? p.kind[0].toUpperCase() + p.kind.slice(1) : 'This part'), ...own);
   if (lock) body.push(h('div', { class: 'note' }, 'Locked: Ctrl+L to unlock.'));
   // the numbers and Export sit at the foot of the panel, so they stay put while the rest changes
   const info = h('div', { class: 'infobox' });
@@ -312,6 +330,52 @@ export function renderInspector(live = null) {
   info.append(h('div', { class: 'row' }, button('Export this part...', () => exportDialog(), { small: true, title: 'Export only this part (Ctrl+E exports with the last choices)' })));
   body.push(info);
   inspector.replaceChildren(...body);
+}
+
+/** Keep proportions: one tick under Size and Scale; on, a typed size or scale moves all three. */
+export let keepProp = false;
+function keepBox() {
+  const c = ui.check('Keep proportions', keepProp, v => { keepProp = v; inspectorFor = null; renderInspector(); });
+  ui.tip(c, 'On: a size or scale typed for one axis changes all three by the same factor (as Shift does on a size handle).');
+  c.classList.add('keepprop');
+  return c;
+}
+
+/** Nothing selected: one part's sections, empty and greyed. A press says what is missing. */
+const WHY_NONE = 'Select a part first: click it in the view or in the parts list.';
+function idleBody() {
+  const none = () => {};
+  const empty = (title, names, letters) => trio(title, names.map((n, i) => mini(ui.numfield(n, '', '', none, { lazy: true }), letters[i])));
+  const hist = ui.slider('Step (of 1)', 1, '', { min: 1, max: 1, step: 1 }, none, none);
+  hist.classList.add('off');
+  const body = [
+    seg([['solid', 'Solid'], ['hole', 'Hole']], null, none),
+    h('div', { class: 'pairrow' }, colorPicker('', none), ui.check('Hide other parts', false, none)),
+    h('div', { class: 'sub' }, 'Combine'), groupRow(),
+    h('div', { class: 'sub' }, 'History'), hist,
+    h('div', { class: 'note idlenote' }, 'Nothing selected: click a part.'),
+    empty('Size, mm', ['Width', 'Depth', 'Height'], 'WDH'),
+    empty('Scale, %', ['X', 'Y', 'Z'], 'XYZ'),
+    keepBox(),
+    empty('Position, mm', ['Center X', 'Center Y', 'Bottom Z'], 'XYZ'),
+    empty('Rotation, deg', ['X', 'Y', 'Z'], 'XYZ'),
+    h('div', { class: 'row' }, ringsButton(), button('Lay flat', none, { small: true })),
+    h('div', { class: 'sub' }, 'Copies'),
+    h('div', { class: 'row' }, button('Array', none, { small: true }), button('Mirror copy', none, { small: true })),
+    h('div', { class: 'sub' }, 'Steps'),
+    h('div', { class: 'row wrap steps' }, ...tools.map(t => (t.scene ? button(t.title, () => startScene(t), { small: true, title: t.blurb }) : button(t.title, none, { small: true })))),
+    h('div', { class: 'infobox' }, dimsBox(null), h('div', { class: 'row' }, button('Export this part...', none, { small: true }))),
+  ];
+  const wrap = h('div', {}, ...body);
+  // every field and press is off and says why; a scene tool (it picks faces on any part) and the
+  // keep-proportions tick (a setting, not an edit) stay live; the rings button greys itself
+  for (const x of wrap.querySelectorAll('input, select, textarea')) if (!x.closest('.keepprop')) x.disabled = true;
+  for (const b of wrap.querySelectorAll('button')) {
+    if (b.classList.contains('off') || b.closest('.grouprow') || b.classList.contains('ringsbtn')) continue;
+    if (tools.some(t => t.scene && t.title === b.textContent)) continue;
+    ui.off(b, WHY_NONE, status);
+  }
+  return body;
 }
 
 /** The outer size, large, in a frame with its caption on the line (a group box, not a button:
@@ -350,6 +414,7 @@ function groupRow() {
     button('Hull', () => groupSel('hull'), { small: true, title: 'Wrap the selected parts in one convex solid, as if shrink-wrapped (Edit > Hull)' }),
     button('Ungroup', () => ungroupSel(), { small: true, title: 'Back to separate parts; an array becomes its copies (Ctrl+Shift+G)' }),
   ];
+  if (!sel.length) { for (const x of b) ui.off(x, WHY_NONE, status); return h('div', { class: 'row grouprow' }, ...b); }
   if (!two) for (const x of b.slice(0, 3)) ui.off(x, 'Select two or more parts first (Shift+click, or drag a box).', status);
   if (!grouped) ui.off(b[3], two ? 'None of these is a group or an array.' : 'This part is not a group or an array.', status);
   return h('div', { class: 'row grouprow' }, ...b);

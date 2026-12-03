@@ -186,20 +186,40 @@ export let lostTimer = 0;
 // the same switch in two places: the panel button and the icon under the view buttons. The
 // panel button is rebuilt on every render, so the latest one is remembered and lit from here.
 export let ringsBtnEl = null;
+// why the rings cannot show right now ('' when they can): both switches go grey and say so,
+// instead of lighting while nothing appears in the view
+export let ringsWhy = '';
+const RINGS_TIP = 'Rotation rings on or off: drag a ring to turn the part. Holding R shows them too';
+export function setRingsWhy(why) {
+  ringsWhy = why;
+  paintRings();
+}
+function paintRings() {
+  for (const b of [ringsBtnEl, ringsIcon]) {
+    if (!b) continue;
+    const lit = rotateOn && !ringsWhy;
+    b.classList.toggle(b === ringsIcon ? 'on' : 'go', lit);
+    b.classList.toggle('off', !!ringsWhy);
+    b.setAttribute('aria-pressed', String(lit));
+    b.setAttribute('aria-disabled', String(!!ringsWhy));
+    b.title = ringsWhy || (b === ringsIcon ? RINGS_TIP : 'Shows the rotation rings in the view until pressed again (holding R shows them too). Drag a ring to turn the part; the boxes above turn it by typed degrees.');
+  }
+}
 export function toggleRings(on = !rotateOn) {
+  if (ringsWhy) { status(ringsWhy); return; }
   rotateOn = on;
   viewer.setRings(rotateOn);
-  for (const b of [ringsBtnEl, ringsIcon]) if (b) { b.classList.toggle(b === ringsIcon ? 'on' : 'go', rotateOn); b.setAttribute('aria-pressed', String(rotateOn)); }
+  paintRings();
 }
-/** The panel's turn rings switch: a full button with the rings' icon, pressed while they show
- *  (a check mark and the pressed fill, never color alone). */
+/** The panel's rotation rings switch: a full button with the rings' icon, pressed while they show
+ *  (a check mark and the pressed fill, never color alone); grey with its reason while they cannot. */
 export function ringsButton() {
-  const b = h('button', { type: 'button', class: 'btn small ringsbtn' + (rotateOn ? ' go' : ''), 'aria-pressed': String(rotateOn), onclick: () => toggleRings(),
-    title: 'Shows the turn rings in the view until pressed again (holding R shows them too). Drag a ring to turn the part; the boxes above turn it by typed degrees.' });
+  const b = h('button', { type: 'button', class: 'btn small ringsbtn', onclick: () => toggleRings() });
   const icon = h('span', { class: 'ico' });
   icon.innerHTML = RINGS_ICON;
-  b.append(icon, 'Turn rings');
+  b.append(icon, 'Rotation');
   ringsBtnEl = b;
+  paintRings();
   return b;
 }
 export function set_gridOn(v) { gridOn = v; }
@@ -226,8 +246,8 @@ VIEW_ICONS = {
   bottom: cube('top').replace('<svg ', '<svg style="transform:scaleY(-1)" '),
 };
 ringsIcon = (() => {
-  const b = h('button', { type: 'button', class: 'viewbtn side r3', 'aria-label': 'Turn rings',
-    title: 'Turn rings on or off: drag a ring to turn the part. Holding R shows them too', onclick: () => toggleRings() });
+  const b = h('button', { type: 'button', class: 'viewbtn side r3', 'aria-label': 'Rotation',
+    title: RINGS_TIP, onclick: () => toggleRings() });
   b.innerHTML = RINGS_ICON;
   return b;
 })();
