@@ -56,7 +56,7 @@ try {
   await keys('Control', 'a'); await keys('Control', 'g');
   const H = await tree();
   sound(H, 'two groups grouped into one');
-  // the owner's path: Ungroup, move a piece, Ungroup the rest, move again; keep every state
+  // the reported path: Ungroup, move a piece, Ungroup the rest, move again; keep every state
   const states = [H.json];
   const act = async (f, what) => { await f(); await sleep(600); const t = await tree(); states.push(t.json); sound(t, what); return t; };
   await act(() => click('.inspector .btn', 'Ungroup'), 'Ungroup: two groups');
