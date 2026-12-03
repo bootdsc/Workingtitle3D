@@ -6,9 +6,10 @@ import { initKernel, partMesh, flatten, SHAPES, shapeKey } from '../src/core/ker
 import { report, describe, bounds, thinWall } from '../src/core/meshcheck.js';
 import * as edgeshaper from '../src/tools/edgeshaper/compute.js';
 import * as hollower from '../src/tools/hollower/compute.js';
+import * as fit from '../src/tools/fit/compute.js';
 
 await initKernel(readFileSync(createRequire(import.meta.url).resolve('manifold-3d/manifold.wasm')));
-const ctx = { blobs: new Map(), tools: { edgeshaper, hollower } };
+const ctx = { blobs: new Map(), tools: { edgeshaper, hollower, fit } };
 let fail = 0;
 const ok = (name, cond, info = '') => { if (!cond) fail++; console.log(`${cond ? 'ok  ' : 'FAIL'} ${name.padEnd(36)} ${info}`); };
 const part = (kind, params = {}, extra = {}) => ({ id: Math.random().toString(36).slice(2), kind, params: { ...SHAPES[kind], ...params }, xform: { pos: [0, 0, 0], rot: [0, 0, 0], scale: [1, 1, 1] }, hole: false, ops: [], ...extra });
@@ -138,6 +139,85 @@ for (const kind of Object.keys(SHAPES)) {
   const sh = await partMesh(part('box', { x: 40, y: 30, z: 20 }, { ops: [cham, hol()] }), { ...ctx, notes: [] });
   const rs = report(sh.tris);
   ok('shaped part hollowed exactly (chamfer)', rs.watertight && Math.abs(rs.volume - expect) < 0.05, `vol ${rs.volume.toFixed(3)} vs ${expect.toFixed(3)}, ${rs.triangles} tris, ${(performance.now() - t1).toFixed(0)} ms`);
+}
+// ---- Fit: a part made oversize, cut back to a surface picked on another --------------------
+// The bowl is a tube: bore 34, outside 40, 20 tall. The shelf in it is 50 long, so it runs out
+// through the wall both sides until the fit cuts it back to the bore.
+{
+  const triN = (t, f) => {
+    const i = f * 9;
+    const u = [t[i + 3] - t[i], t[i + 4] - t[i + 1], t[i + 5] - t[i + 2]];
+    const v = [t[i + 6] - t[i], t[i + 7] - t[i + 1], t[i + 8] - t[i + 2]];
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], l = Math.hypot(...n) || 1;
+    return n.map(x => x / l);
+  };
+  // a pick as the page stores it: the clicked triangle's plane and middle, flooded over the curve
+  const pickOn = (t, test) => {
+    for (let f = 0; f < t.length / 9; f++) {
+      const c = [0, 1, 2].map(k => (t[f * 9 + k] + t[f * 9 + 3 + k] + t[f * 9 + 6 + k]) / 3), n = triN(t, f);
+      if (test(c, n)) return { normal: n, d: n[0] * c[0] + n[1] * c[1] + n[2] * c[2], point: c, smooth: true };
+    }
+    return null;
+  };
+  const at = z => ({ pos: [0, 0, z], rot: [0, 0, 0], scale: [1, 1, 1] });
+  const bowl = h => part('tube', { d: 40, wall: 3, h });
+  const btris = (await partMesh(bowl(20), ctx)).tris;
+  const bore = pickOn(btris, (c, n) => { const r = Math.hypot(c[0], c[1]); return r > 16.4 && r < 17.1 && (n[0] * c[0] + n[1] * c[1]) / r < -0.9; });
+  ok('fit: the bore wall can be picked', !!bore, bore ? `at ${bore.point.map(v => v.toFixed(2)).join(', ')}` : 'no inward wall triangle found');
+  const shelf = (x, extra = {}) => part('box', { x, y: 8, z: 4 }, { xform: at(8), ...extra });
+  const fitG = (kids, inside = [bore]) => part('group', {}, { mode: 'fit', params: { contact: 10, inside }, children: kids });
+
+  const bowlVol = report(btris).volume;
+  // what should be left of the shelf: the bore is a 34 mm cylinder built the same way, so this
+  // is the same boolean the fit does, reached another way
+  const lump = report((await partMesh(part('group', {}, { mode: 'intersect', children: [shelf(50), part('cylinder', { d: 34, h: 20 })] }), ctx)).tris).volume;
+  const t0 = performance.now();
+  const welded = [];
+  const out = await partMesh(fitG([bowl(20), shelf(50)]), { ...ctx, notes: welded });
+  const r = report(out.tris), b = bounds(out.tris);
+  ok('fit: nothing sticks out of the bowl', r.watertight && b.hi[0] < 20.001 && b.lo[0] > -20.001,
+    `${describe(r)}  x ${b.lo[0].toFixed(3)} to ${b.hi[0].toFixed(3)} (50 mm shelf would reach 25)  ${(performance.now() - t0).toFixed(0)} ms`);
+  ok('fit: what is inside the bore is kept whole', Math.abs(r.volume - (bowlVol + lump)) < 0.5, `vol ${r.volume.toFixed(2)} vs ${(bowlVol + lump).toFixed(2)}`);
+  // the join is where the shelf crosses the bowl's skin: 8 x 4 mm each side, so tens of mm2
+  const area = /welded over (\d+) mm2/.exec(welded.join(' '));
+  ok('fit: the weld is measured', area && +area[1] >= 30 && +area[1] <= 150, welded.join(' | ') || 'no notes');
+
+  // a hole fitted in cuts a pocket of its own shape and stops at the bore as well
+  const cut = report((await partMesh(fitG([bowl(20), shelf(50, { hole: true })]), { ...ctx, notes: [] })).tris);
+  ok('fit: a hole cuts instead of welding', cut.watertight && cut.volume < bowlVol - 1 && cut.volume > bowlVol - lump, `vol ${cut.volume.toFixed(2)} vs bowl ${bowlVol.toFixed(2)}`);
+
+  // a shelf that does not reach the wall is left alone and the gap is named
+  const notes = [];
+  const shy = report((await partMesh(fitG([bowl(20), shelf(20)]), { ...ctx, notes })).tris);
+  const gap = notes.find(t => t.includes('does not reach'));
+  ok('fit: a gap is measured, not hidden', !!gap && Math.abs(shy.volume - (bowlVol + 640)) < 0.5, gap || `no note; vol ${shy.volume.toFixed(2)}`);
+
+  // a part wholly behind the picked surface would be cut away to nothing: that is an error
+  let threw = '';
+  try { await partMesh(fitG([bowl(20), shelf(8, { xform: { pos: [60, 0, 8], rot: [0, 0, 0], scale: [1, 1, 1] } })]), { ...ctx, notes: [] }); }
+  catch (e) { threw = e.message; }
+  ok('fit: a part outside the pocket says so', threw.includes('cut away'), threw || 'no error');
+
+  // a pick rounded on its way through a file is no longer a unit normal: it must still resolve
+  {
+    const r5 = v => +v.toFixed(5);
+    const rough = { ...bore, normal: bore.normal.map(r5), d: r5(bore.d), point: bore.point.map(r5) };
+    let err = '';
+    let rr = null;
+    try { rr = report((await partMesh(fitG([bowl(20), shelf(50)], [rough]), { ...ctx, notes: [] })).tris); } catch (e) { err = e.message; }
+    ok('fit: a rounded pick still finds its face', rr && Math.abs(rr.volume - (bowlVol + lump)) < 0.5, err || `vol ${rr?.volume.toFixed(2)}`);
+  }
+
+  // the pick is kept in the bowl's own frame, so making the bowl taller keeps it
+  const tall = report((await partMesh(fitG([bowl(30), shelf(50)]), { ...ctx, notes: [] })).tris);
+  ok('fit: the pick survives resizing the bowl', tall.watertight && Math.abs(tall.volume - (report((await partMesh(bowl(30), ctx)).tris).volume + lump)) < 0.5,
+    `${describe(tall)} vol ${tall.volume.toFixed(2)}`);
+
+  // the settings and the picks decide the shape, so they are in the key; moving the group is not
+  const g0 = fitG([bowl(20), shelf(50)]);
+  const g1 = { ...g0, params: { ...g0.params, contact: 40 } };
+  ok('fit: the settings are part of the shape key', shapeKey(g0) !== shapeKey(g1));
+  ok('fit: moving a fit group keeps its key', shapeKey({ ...g0, xform: at(7) }) === shapeKey(g0));
 }
 console.log(fail ? `${fail} FAILED` : 'all passed');
 process.exit(fail ? 1 : 0);

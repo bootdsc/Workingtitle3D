@@ -4,6 +4,17 @@
 /** Hover help for an element, shown only when tooltips are switched on. */
 export function tip(el, text) { el.dataset.tip = text; return el; }
 
+/** Grey a control out but keep it in place, focusable and with its reason: a press says why
+ *  through say(why) instead of acting (a disabled control shows no tip and is skipped by Tab). */
+export function off(el, why, say) {
+  el.classList.add('off');
+  el.setAttribute('aria-disabled', 'true');
+  tip(el, why);
+  el.title = why;
+  el.addEventListener('click', e => { e.stopImmediatePropagation(); e.preventDefault(); say?.(why); }, true);
+  return el;
+}
+
 export function h(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -44,7 +55,7 @@ export function seg(options, value, onchange) {
 export function numfield(label, value, unit, onchange, { min = -Infinity, max = Infinity, step = 0.5, empty = null, digits = 2, lazy = false } = {}) {
   const input = h('input', { type: 'text', inputmode: 'decimal', spellcheck: 'false', placeholder: empty || '' });
   const el = h('div', { class: 'field' }, h('label', {}, label), h('div', { class: 'box' }, input, unit ? h('span', { class: 'unit' }, unit) : null));
-  const fmt = v => (v == null ? '' : String(+v.toFixed(digits)));
+  const fmt = v => (v == null || v === '' ? '' : String(+(+v).toFixed(digits)));   // (empty: a blank box)
   input.value = fmt(value);
   const parse = () => {
     const s = input.value.trim().replace(',', '.');

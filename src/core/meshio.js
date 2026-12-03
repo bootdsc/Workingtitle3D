@@ -170,16 +170,34 @@ function parseModel(xml) {
   return Float32Array.from(out);
 }
 
-export function write3MF(tris) {
-  const { pos, idx, nv } = weld(tris, 1e-6);
-  const v = [], t = [];
-  for (let i = 0; i < nv; i++) v.push(`<vertex x="${num(pos[i * 3])}" y="${num(pos[i * 3 + 1])}" z="${num(pos[i * 3 + 2])}"/>`);
-  for (let i = 0; i < idx.length; i += 3) t.push(`<triangle v1="${idx[i]}" v2="${idx[i + 1]}" v3="${idx[i + 2]}"/>`);
+const xmlText = s => String(s).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+
+/** A 3MF file. groups (optional): [{name, color: '#rrggbb' or '', n: triangle count}] in the
+ *  order the triangles come; each becomes its own named object with its color, so a printer's
+ *  software lists the parts and their filaments. Without groups: one object. */
+export function write3MF(tris, groups = null) {
+  const list = groups?.length ? groups : [{ name: '', color: '', n: tris.length / 9 }];
+  const colors = [...new Set(list.map(g => g.color).filter(Boolean).map(c => c.toUpperCase()))];
+  const mats = colors.length ? `<basematerials id="1">${colors.map((c, i) => `<base name="Color ${i + 1}" displaycolor="${c}FF"/>`).join('')}</basematerials>` : '';
+  const objects = [], items = [];
+  let at = 0, id = colors.length ? 2 : 1;
+  for (const g of list) {
+    const part = tris.subarray(at * 9, (at + g.n) * 9);
+    at += g.n;
+    if (!g.n) continue;
+    const { pos, idx, nv } = weld(part, 1e-6);
+    const v = [], t = [];
+    for (let i = 0; i < nv; i++) v.push(`<vertex x="${num(pos[i * 3])}" y="${num(pos[i * 3 + 1])}" z="${num(pos[i * 3 + 2])}"/>`);
+    for (let i = 0; i < idx.length; i += 3) t.push(`<triangle v1="${idx[i]}" v2="${idx[i + 1]}" v3="${idx[i + 2]}"/>`);
+    const c = g.color ? colors.indexOf(g.color.toUpperCase()) : -1;
+    objects.push(`<object id="${id}" type="model"${g.name ? ` name="${xmlText(g.name)}"` : ''}${c >= 0 ? ` pid="1" pindex="${c}"` : ''}>`
+      + `<mesh><vertices>${v.join('')}</vertices><triangles>${t.join('')}</triangles></mesh></object>`);
+    items.push(`<item objectid="${id}"/>`);
+    id++;
+  }
   const model = '<?xml version="1.0" encoding="UTF-8"?>\n'
     + '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">'
-    + `<resources><object id="1" type="model"><mesh><vertices>${v.join('')}</vertices>`
-    + `<triangles>${t.join('')}</triangles></mesh></object></resources>`
-    + '<build><item objectid="1"/></build></model>';
+    + `<resources>${mats}${objects.join('')}</resources><build>${items.join('')}</build></model>`;
   const types = '<?xml version="1.0" encoding="UTF-8"?>\n'
     + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
     + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
@@ -192,10 +210,10 @@ export function write3MF(tris) {
   return zipStore([['[Content_Types].xml', enc.encode(types)], ['_rels/.rels', enc.encode(rels)], ['3D/3dmodel.model', enc.encode(model)]]);
 }
 
-export function writeMesh(tris, fmt) {
+export function writeMesh(tris, fmt, groups = null) {
   if (fmt === 'stl') return writeSTL(tris);
   if (fmt === 'obj') return writeOBJ(tris);
-  if (fmt === '3mf') return write3MF(tris);
+  if (fmt === '3mf') return write3MF(tris, groups);
   throw new ToolError('Save as one of: ' + SAVE_FMT.join(', '));
 }
 
@@ -232,6 +250,11 @@ async function inflate(raw) {
   const ds = new DecompressionStream('deflate-raw');
   const stream = new Blob([raw]).stream().pipeThrough(ds);
   return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+/** An engine's bytes as the build packs them (deflated, a third of the size in the page), or as
+ *  they are when they start with the WebAssembly mark. */
+export function unpackWasm(b) {
+  return b[0] === 0 && b[1] === 0x61 && b[2] === 0x73 && b[3] === 0x6d ? Promise.resolve(b) : inflate(b);
 }
 
 let CRC = null;

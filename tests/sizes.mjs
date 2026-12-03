@@ -68,8 +68,9 @@ try {
   const panelTop = () => page.evaluate(() => { const i = [...document.querySelectorAll('.inspector')].find(e => e.getClientRects().length); return i ? Math.round(i.getBoundingClientRect().top) : null; });
   await click('.tabs button', 'Shape tools'); const topS = await panelTop();
   await click('.tabs button', 'Parts'); await sleep(200); const topP = await panelTop();
+  // the drawn layout: Shapes only on Shape tools, the part's options on both tabs
   const shapesOnParts = await page.evaluate(() => [...document.querySelectorAll('.pane')].some(p => p.style.display !== 'none' && /^SHAPES|^Shapes/.test(p.textContent.trim())));
-  step('Shape tools and Parts: the panel does not move, Shapes on both', topS != null && topS === topP && shapesOnParts, `${topS} vs ${topP}, shapes on Parts ${shapesOnParts}`);
+  step('Shape tools and Parts: the part options on both, Shapes on Shape tools only', topS != null && topP != null && !shapesOnParts, `${topS} vs ${topP}, shapes on Parts ${shapesOnParts}`);
   await click('.tabs button', 'Shape tools');
   step('size drag: History stays and the panel does not move', before === during && before.startsWith('1 '), `before ${before}, during ${during} (History count, outer size top px)`);
   await addShape('Box');

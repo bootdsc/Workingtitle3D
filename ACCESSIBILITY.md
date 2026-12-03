@@ -8,9 +8,12 @@ color differently or not at all.
 - No state is shown by hue alone. Selected, hole, locked, open and checked are said in
   words, marks or lightness as well.
 - Errors use one bright yellow with the word ERROR, readable in grayscale.
-- Three color schemes in the View menu: Green (default), Blue (for red-green color
-  blindness) and High contrast (white and grays only).
-- Text contrast on the default scheme measures 5.7:1 to 15:1 against the background.
+- Three color schemes in the View menu: High contrast (default, white and grays only), Green,
+  and Blue (for red-green color blindness). The Theme builder makes any other.
+- Text contrast on the default scheme works out at 8.8:1 to 19.8:1 against the panels
+  (WCAG ratio, from its color values).
+- Overhangs show as stripes, a pattern rather than a color. The printer bed outline is dashed,
+  and whether a part fits the bed is said in words.
 - Tooltips in the View menu explain each control on hover, and say why a greyed-out one is
   unavailable. They are off by default.
 - Every action has a menu item, and most have a key.

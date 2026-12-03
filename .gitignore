@@ -4,6 +4,8 @@ dist/
 .tmp/
 *.log
 NOTES.md
+NOTES-*.md
+UI-FIXES.md
 project.json
 journal.ndjson
 meshes/

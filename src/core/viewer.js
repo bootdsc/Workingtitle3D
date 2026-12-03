@@ -7,10 +7,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { MeshBVH } from 'three-mesh-bvh';
-import { faultEdges } from './meshcheck.js';
+import { faultEdges, featureEdges } from './meshcheck.js';
 
 const C = { bg: 0x0a0a0a, body: 0x9c9c9c, bodySel: 0xc8c8c8, inside: 0x2d5a2d, edge: 0x000000, edgeSel: 0x7dcf7d,
-  hole: 0x8a8a8a, grid: 0x333333, gridMajor: 0x555555, plate: 0x111411, pick: 0x7dcf7d, box: 0x7dcf7d };
+  hole: 0x8a8a8a, grid: 0x333333, gridMajor: 0x555555, plate: 0x111411, pick: 0x7dcf7d, pickDim: 0x2d5a2d, box: 0x7dcf7d };
 
 export class Viewer {
   constructor(el) {
@@ -45,6 +45,11 @@ export class Viewer {
     // zoomSpeed 1 to 10 (View > Accessibility), 5 the usual: per notch it zooms 3% x speed of
     // the way, never under 0.6 mm x speed
     this.zoomSpeed = 5;
+    // steady zoom point (View > Accessibility): inside one roll of the wheel every notch aims at
+    // the point the first notch found, so a surface coming closer cannot walk the aim sideways.
+    // Off, each notch aims where the pointer is now, which is how it worked before.
+    this.zoomHold = true;
+    let heldPoint = null, heldAt = 0, heldXY = null;
     dom.addEventListener('wheel', e => {
       e.preventDefault();
       // one notch is 100 in pixels; some browsers count lines (3 a notch) or pages, so the same
@@ -52,9 +57,19 @@ export class Viewer {
       const px = e.deltaY * (e.deltaMode === 1 ? 100 / 3 : e.deltaMode === 2 ? 800 : 1);
       const notches = Math.max(-5, Math.min(5, px / 100));
       if (!notches) return;
-      const ray = this.ray(e).ray, h = this.hit(e);
-      let p = h ? h.point.clone() : null;
-      if (!p) { p = new THREE.Vector3(); if (!ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), p) || p.distanceTo(this.camera.position) > 1e5) p = ray.at(this.camera.position.distanceTo(this.controls.target), new THREE.Vector3()); }
+      const ray = this.ray(e).ray;
+      // the held point lapses after a pause (ROLL ms) or as soon as the pointer leaves it (MOVED px)
+      const ROLL = 150, MOVED = 24, now = performance.now();
+      let p = null;
+      if (this.zoomHold && heldPoint && now - heldAt < ROLL
+        && Math.abs(e.clientX - heldXY[0]) <= MOVED && Math.abs(e.clientY - heldXY[1]) <= MOVED) p = heldPoint;
+      if (!p) {
+        const h = this.hit(e);
+        p = h ? h.point.clone() : null;
+        if (!p) { p = new THREE.Vector3(); if (!ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), p) || p.distanceTo(this.camera.position) > 1e5) p = ray.at(this.camera.position.distanceTo(this.controls.target), new THREE.Vector3()); }
+        heldXY = [e.clientX, e.clientY];
+      }
+      heldPoint = p; heldAt = now;
       const d = this.camera.position.distanceTo(p);
       const zs = Math.min(10, Math.max(1, this.zoomSpeed || 5));
       const step = Math.max(d * 0.03 * zs, 0.6 * zs) * Math.abs(notches);   // speed 5: 15% / 3 mm, as before
@@ -118,6 +133,7 @@ export class Viewer {
       edgeSel: new THREE.LineBasicMaterial({ color: C.edgeSel }),
       holeEdge: new THREE.LineDashedMaterial({ color: 0xb0b0b0, dashSize: 2, gapSize: 1.5 }),
       pick: new THREE.MeshBasicMaterial({ color: C.pick, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }),
+      pickDim: new THREE.MeshBasicMaterial({ color: C.pickDim, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }),
     };
 
     this.root = new THREE.Group();
@@ -424,9 +440,12 @@ export class Viewer {
   // The selected parts are drawn white into a mask, then a ring of pixels just outside the mask
   // is painted in the selection color. It follows the true silhouette of any shape (a cone's
   // sloped sides as well as a box's edges); the feature lines still light up as before.
-  // Costs one extra draw of the selected parts only, and nothing when none is selected.
+  // Costs one extra draw of the selected parts only, and nothing when none is selected. All three
+  // passes (clearing the mask, drawing it, the ring) keep to the selection's box on screen plus
+  // the ring's reach, so a small part selected in a big window costs a small patch, not the
+  // whole screen three times. The mask is one channel with no depth: it only says covered or not.
   initOutline() {
-    this.maskRT = new THREE.WebGLRenderTarget(1, 1);
+    this.maskRT = new THREE.WebGLRenderTarget(1, 1, { format: THREE.RedFormat, depthBuffer: false });
     this.maskMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
     this.outlineMat = new THREE.ShaderMaterial({
       uniforms: { mask: { value: this.maskRT.texture }, texel: { value: new THREE.Vector2(1, 1) }, color: { value: new THREE.Color(C.edgeSel) }, width: { value: 2 } },
@@ -454,14 +473,50 @@ export class Viewer {
     this.outlineCam = new THREE.Camera();
   }
   drawOutline() {
-    const any = [...this.selected].some(id => { const o = this.objs.get(id); return o && o.group.visible && o.mesh.visible && this.root.visible; });
-    if (!any) return;
+    if (!this.root.visible) return;
+    const shown = [...this.selected].map(id => this.objs.get(id)).filter(o => o && o.group.visible && o.mesh.visible);
+    if (!shown.length) return;
     const r = this.renderer, size = r.getDrawingBufferSize(new THREE.Vector2());
     if (this.maskRT.width !== size.x || this.maskRT.height !== size.y) this.maskRT.setSize(size.x, size.y);
+    const width = 2 * r.getPixelRatio();
     this.outlineMat.uniforms.texel.value.set(1 / size.x, 1 / size.y);
-    this.outlineMat.uniforms.width.value = 2 * r.getPixelRatio();
+    this.outlineMat.uniforms.width.value = width;
+    // the selection's box on screen, in drawing-buffer pixels (GL's, from the bottom left): the
+    // corners of each part's own box, projected. A corner behind the camera: the whole screen.
+    const cam = this.camera, v = new THREE.Vector3(), bb = new THREE.Box3();
+    cam.updateMatrixWorld();
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, all = false;
+    for (const o of shown) {
+      const gb = o.mesh.geometry.boundingBox;
+      if (!gb) { all = true; break; }
+      if (gb.isEmpty()) continue;   // (an empty mesh draws nothing)
+      o.mesh.updateMatrixWorld();
+      bb.copy(gb).applyMatrix4(o.mesh.matrixWorld);
+      for (let k = 0; k < 8 && !all; k++) {
+        v.set(k & 1 ? bb.max.x : bb.min.x, k & 2 ? bb.max.y : bb.min.y, k & 4 ? bb.max.z : bb.min.z).applyMatrix4(cam.matrixWorldInverse);
+        if (v.z > -1e-6) { all = true; break; }
+        v.applyMatrix4(cam.projectionMatrix);
+        const px = (v.x + 1) / 2 * size.x, py = (v.y + 1) / 2 * size.y;
+        x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+      }
+      if (all) break;
+    }
+    if (!all && !(x1 >= x0 && y1 >= y0)) return;
+    // the ring reaches `width` pixels out (plus one for the blend between pixels); the mask is
+    // cleared three times that far out, so every pixel the ring pass reads (its box rounded out to
+    // whole CSS pixels, then `width` and a blend further) was cleared this frame
+    const pad = Math.ceil(width) + 2;
+    const rect = p => {
+      if (all) return [0, 0, size.x, size.y];
+      const a = Math.max(0, Math.floor(x0 - p)), b = Math.max(0, Math.floor(y0 - p));
+      return [a, b, Math.min(size.x, Math.ceil(x1 + p)) - a, Math.min(size.y, Math.ceil(y1 + p)) - b];
+    };
+    const ring = rect(pad), clearBox = rect(3 * pad);
+    if (ring[2] <= 0 || ring[3] <= 0) return;   // wholly off screen
     this.maskMat.clippingPlanes = this.clipOn ? [this.clipPlane] : null;
     const clear = r.getClearColor(new THREE.Color()), alpha = r.getClearAlpha(), layers = this.camera.layers.mask;
+    this.maskRT.scissor.set(...clearBox);
+    this.maskRT.scissorTest = true;
     r.setRenderTarget(this.maskRT);
     r.setClearColor(0x000000, 1);
     r.clear();
@@ -472,10 +527,13 @@ export class Viewer {
     this.camera.layers.mask = layers;
     r.setRenderTarget(null);
     r.setClearColor(clear, alpha);
-    const auto = r.autoClear;
+    const auto = r.autoClear, pr = r.getPixelRatio();
     r.autoClear = false;
-    r.render(this.outlineScene, this.outlineCam);
-    r.autoClear = auto;
+    // the view's scissor is in CSS pixels (the renderer multiplies by its pixel ratio): one more
+    // pixel each way covers its rounding
+    r.setScissor(ring[0] / pr - 1, ring[1] / pr - 1, ring[2] / pr + 2, ring[3] / pr + 2);
+    r.setScissorTest(true);
+    try { r.render(this.outlineScene, this.outlineCam); } finally { r.setScissorTest(false); r.autoClear = auto; }
   }
 
   // ---- parts -------------------------------------------------------------------------------
@@ -510,9 +568,10 @@ export class Viewer {
   }
 
   build(p, m) {
+    // no normals: every part material is flat shaded, which takes each face's normal from its
+    // points on the GPU; the normals were a second copy of the mesh that nothing read
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(m.tris, 3));
-    g.computeVertexNormals();
     g.computeBoundingBox();
     g.computeBoundingSphere();
     const group = new THREE.Group();
@@ -525,23 +584,52 @@ export class Viewer {
     mesh.userData = { id: p.id, hole };
     group.add(mesh);
     // the inside of the walls, seen through a cut: the theme's inside color, barely there, so the
-    // part reads as hollow and what is inside it shows (its own, so only parts being cut are cut)
+    // part reads as hollow and what is inside it shows (its own, so only parts being cut are cut).
+    // Drawn only while it can be seen (showBack); a mesh not known to be closed counts as open.
     const insideMat = hole ? null : this.mats.inside.clone();
-    if (insideMat) { insideMat.clippingPlanes = cut; group.add(new THREE.Mesh(g, insideMat)); }
-    // feature lines: small parts here and now; big ones from the worker, filled in when ready
-    // (building them on the page took 4 s for 1.2 million triangles and froze the view)
+    const open = m.open !== false;
+    let back = null;
+    if (insideMat) { insideMat.clippingPlanes = cut; back = new THREE.Mesh(g, insideMat); back.visible = open || !!cut; group.add(back); }
+    // overhangs: stripes over the faces that hang out past the set angle (a pattern, not a hue)
+    const overMat = hole ? null : this.overhangMat(cut);
+    let over = null;
+    if (overMat) { over = new THREE.Mesh(g, overMat); over.visible = this.overhangDeg != null; over.raycast = () => {}; over.renderOrder = 1; group.add(over); }
+    // feature lines: small parts here and now (the worker's typed-array method, same 40 degree
+    // rule); big ones from the worker, filled in when ready (on the page 4 s at 1.2 million)
     const small = m.tris.length / 9 <= 30000;
-    const edges = new THREE.LineSegments(small ? new THREE.EdgesGeometry(g, 40) : new THREE.BufferGeometry(), hole ? this.mats.holeEdge : this.mats.edge);
+    const lines = new THREE.BufferGeometry();
+    if (small) lines.setAttribute('position', new THREE.BufferAttribute(featureEdges(m.tris, 40), 3));
+    const edges = new THREE.LineSegments(lines, hole ? this.mats.holeEdge : this.mats.edge);
     if (hole && small) edges.computeLineDistances();
     group.add(edges);
-    if (!small) queueMicrotask(() => this.onNeedEdges?.(p.id, m.key, m.tris));
-    // a search tree (built in the worker) for picking and for the inside test, which otherwise
-    // scans every triangle each frame while the camera is in the part's box (15 fps at 237k)
-    if (m.tris.length / 9 > 20000) queueMicrotask(() => this.onNeedBvh?.(p.id, m.key, m.tris));
     this.root.add(group);
-    const o = { group, mesh, edges, body, insideMat, key: m.key, tris: m.tris, hole, part: p };
-    if (this.faultsOn) this.addFaults(o);
+    const o = { group, mesh, back, over, overMat, edges, body, insideMat, key: m.key, tris: m.tris, hole, open, part: p };
+    // big parts' feature lines, their search tree (for picking and for the inside test, which
+    // otherwise scans every triangle each frame while the camera is in the part's box: 15 fps at
+    // 237k) and their faults, all worked out in the worker from one copy (extrasWanted says which)
+    const big = this.extrasWanted(o);
+    if (big) queueMicrotask(() => this.onNeedExtras?.(p.id, m.key, m.tris));
+    if (this.faultsOn && !big?.faults) this.addFaults(o);
     return o;
+  }
+
+  /** What a part still needs from the worker, or null: feature lines (over 30000 triangles), a
+   *  search tree (over 20000), faults (over 30000, while shown). Asked again when its turn comes,
+   *  so a part rebuilt or gone meanwhile is skipped (pass the key the request was made for). */
+  extrasWanted(o, key) {
+    if (typeof o === 'string') { o = this.objs.get(o); if (!o || o.key !== key) return null; }
+    const n = o.tris.length / 9;
+    const w = { edges: n > 30000 && !o.edgesIn, bvh: n > 20000 && !o.pickBvh, faults: n > 30000 && !!this.faultsOn && !o.faults };
+    return w.edges || w.bvh || w.faults ? w : null;
+  }
+  /** The worker's answer for the part's mesh with this key (a newer mesh wins). */
+  setExtras(id, key, r) {
+    const o = this.objs.get(id);
+    if (!o || o.key !== key) return;
+    if (r.bvh) this.setBvh(id, key, r.bvh);
+    if (r.segs) this.setEdges(id, key, r.segs);
+    if (r.faults && !o.faults) { this.addFaults(o, r.faults); o.faults.visible = !!this.faultsOn && !o.hiddenFor; }
+    this.request();
   }
 
   /** Fault highlight: where each part is not closed, as yellow lines with a dot at each end,
@@ -550,12 +638,12 @@ export class Viewer {
     this.faultsOn = on;
     for (const o of this.objs.values()) {
       if (on && !o.faults) this.addFaults(o);
-      if (o.faults) o.faults.visible = on;
+      if (o.faults) o.faults.visible = on && !o.hiddenFor;   // (a part showing a preview keeps them hidden)
     }
     this.request();
   }
-  addFaults(o) {
-    const f = faultEdges(o.tris);
+  addFaults(o, found = null) {
+    const f = found || faultEdges(o.tris);
     o.faultCount = f;
     if (!f.segs.length) { o.faults = new THREE.Group(); o.group.add(o.faults); return; }
     if (!this.mats.fault) {
@@ -574,7 +662,7 @@ export class Viewer {
 
   drop(o) {
     o.group.traverse(c => { if (c.geometry) c.geometry.dispose(); });
-    o.body?.dispose(); o.insideMat?.dispose();
+    o.body?.dispose(); o.insideMat?.dispose(); o.overMat?.dispose();
     o.seeThrough?.dispose();
     for (const [id, x] of this.objs) if (x === o) this.insideIds?.delete(id);
     this.root.remove(o.group);
@@ -601,8 +689,7 @@ export class Viewer {
       this.past = new THREE.Group();
       for (const it of items) {
         const g = new THREE.BufferGeometry();
-        g.setAttribute('position', new THREE.BufferAttribute(it.tris, 3));
-        g.computeVertexNormals();
+        g.setAttribute('position', new THREE.BufferAttribute(it.tris, 3));   // (flat shaded: no normals needed)
         const grp = new THREE.Group();
         grp.add(new THREE.Mesh(g, it.hole ? this.mats.hole : new THREE.MeshLambertMaterial({ color: it.color || C.body, flatShading: true })));
         if (!it.hole) grp.add(new THREE.Mesh(g, this.mats.inside));
@@ -633,6 +720,7 @@ export class Viewer {
     g.setAttribute('position', new THREE.BufferAttribute(segs, 3));
     o.edges.geometry.dispose();
     o.edges.geometry = g;
+    o.edgesIn = true;
     if (o.hole) o.edges.computeLineDistances();
     this.request();
   }
@@ -655,7 +743,6 @@ export class Viewer {
     this.endPlace();
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(tris, 3));
-    g.computeVertexNormals();
     this.ghost = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: C.body, transparent: true, opacity: 0.55, flatShading: true, depthWrite: false }));
     this.ghost.visible = false;
     this.scene.add(this.ghost);
@@ -729,13 +816,21 @@ export class Viewer {
     const o = this.objs.get(id);
     if (!o) return;
     if (o.previewMesh) { o.group.remove(o.previewMesh); o.previewMesh.geometry.dispose(); o.previewMesh = null; }
-    o.group.children.forEach(c => { if (c !== o.previewMesh) c.visible = !tris; });
+    // the part's own meshes hide while a preview shows, and each comes back as it was (setting them
+    // all visible again showed fault lines that Show faults had turned off)
     if (tris) {
+      o.hiddenFor ||= new Map();
+      for (const c of o.group.children) if (!o.hiddenFor.has(c)) { o.hiddenFor.set(c, c.visible); c.visible = false; }
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(tris, 3));
-      g.computeVertexNormals();
       o.previewMesh = new THREE.Mesh(g, this.mats.bodySel);
       o.group.add(o.previewMesh);
+    } else if (o.hiddenFor) {
+      for (const c of o.group.children) if (o.hiddenFor.has(c)) c.visible = o.hiddenFor.get(c);
+      o.hiddenFor = null;
+      if (o.faults) o.faults.visible = !!this.faultsOn;   // turned on or off during the preview
+      if (o.over) o.over.visible = this.overhangDeg != null;
+      this.showBack(id, o);
     }
     this.request();
   }
@@ -756,17 +851,51 @@ export class Viewer {
     if (this.clipOn) this.applyClip();   // the cut follows the selection
   }
 
-  /** Highlight picked triangles on one part (tool face picks). */
-  setFacePick(id, list) {
-    if (this.pickMesh) { this.pickMesh.parent?.remove(this.pickMesh); this.pickMesh.geometry.dispose(); this.pickMesh = null; }
+  /** Highlight picked triangles on one part (tool face picks). dim: a second kind of pick,
+   *  drawn darker (lightness, not hue, tells the two apart). */
+  setFacePick(id, list, dim) {
+    for (const m of this.pickMeshes || []) { m.parent?.remove(m); m.geometry.dispose(); }
+    this.pickMeshes = [];
     const o = id && this.objs.get(id);
-    if (o && list?.length) {
-      const a = new Float32Array(list.length * 9);
-      list.forEach((f, i) => a.set(o.tris.subarray(f * 9, f * 9 + 9), i * 9));
+    for (const [l, mat] of [[list, this.mats.pick], [dim, this.mats.pickDim]]) {
+      if (!o || !l?.length) continue;
+      const a = new Float32Array(l.length * 9);
+      l.forEach((f, i) => a.set(o.tris.subarray(f * 9, f * 9 + 9), i * 9));
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(a, 3));
-      this.pickMesh = new THREE.Mesh(g, this.mats.pick);
-      o.group.add(this.pickMesh);
+      const m = new THREE.Mesh(g, mat);
+      o.group.add(m);
+      this.pickMeshes.push(m);
+    }
+    this.request();
+  }
+
+  /** Picked triangles on several parts at once (Connect): [{ id, tris }]. */
+  setFacePicks(list) {
+    for (const m of this.pickMeshes || []) { m.parent?.remove(m); m.geometry.dispose(); }
+    this.pickMeshes = [];
+    for (const { id, tris } of list) {
+      const o = this.objs.get(id);
+      if (!o || !tris.length) continue;
+      const a = new Float32Array(tris.length * 9);
+      tris.forEach((f, i) => a.set(o.tris.subarray(f * 9, f * 9 + 9), i * 9));
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(a, 3));
+      const m = new THREE.Mesh(g, this.mats.pick);
+      o.group.add(m);
+      this.pickMeshes.push(m);
+    }
+    this.request();
+  }
+
+  /** A mesh shown in world space that is no part yet (Connect's preview); null takes it away. */
+  showTemp(tris) {
+    if (this.temp) { this.root.remove(this.temp); this.temp.geometry.dispose(); this.temp = null; }
+    if (tris) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(tris, 3));
+      this.temp = new THREE.Mesh(g, this.mats.bodySel);
+      this.root.add(this.temp);
     }
     this.request();
   }
@@ -1014,22 +1143,29 @@ export class Viewer {
    *  the back of one of its faces. That holds for open imported meshes too, and it is exactly
    *  when the view would otherwise fill with the part's dark inside color. Its walls then show
    *  in its own color, see-through, so the other parts and where they cross can be seen.
-   *  Heavy parts are tested at most every 120 ms while the camera moves, and once it stops. */
+   *  Heavy parts are tested at most every 120 ms while the camera moves, and once it stops.
+   *  Returns whether anything shown changed, so the catch-up test draws a frame only then (drawing
+   *  one every time re-armed the test from that frame: a full frame 7 times a second, for ever,
+   *  while the camera sat in a big part's box). */
   updateInside(force = false) {
     const cam = this.camera.position;
     const now = performance.now();
     if (!force && this.insideAt && now - this.insideAt < 120 && this.insideHeavy) {
       clearTimeout(this.insideTimer);
-      this.insideTimer = setTimeout(() => { this.updateInside(true); this.request(); }, 130);
-      return;
+      this.insideTimer = setTimeout(() => { if (this.updateInside(true)) this.request(); }, 130);
+      return false;
     }
     this.insideAt = now;
     const near = [];
-    let heavy = false;
+    let heavy = false, changed = false;
     for (const [id, o] of this.objs) {
-      if (o.hole || !o.group.visible || !o.body || !o.group.children[1]) continue;
-      const b = new THREE.Box3().setFromObject(o.mesh);
-      if (!b.expandByScalar(Math.max(0.01, this.camera.near)).containsPoint(cam)) continue;
+      o.camIn = false;
+      if (!o.hole && o.group.visible && o.body && o.back) {
+        const b = new THREE.Box3().setFromObject(o.mesh);
+        o.camIn = b.expandByScalar(Math.max(0.01, this.camera.near)).containsPoint(cam);
+      }
+      if (this.showBack(id, o)) changed = true;
+      if (!o.camIn) continue;
       near.push([id, o]);
       if (o.tris.length > 9 * 200000) heavy = true;
     }
@@ -1051,20 +1187,22 @@ export class Viewer {
             const p = x.point.clone().applyMatrix4(mw), d = p.distanceToSquared(cam);
             if (d < fd && !cut(p)) { fd = d; first = x; }
           }
-          // (a mirrored part's faces wind the other way round)
-          if (first && (first.face.normal.dot(lr.direction) > 0) !== (mw.determinant() < 0)) inside.add(id);
+          // the face's normal and the ray are both in the part's own frame, so a mirrored part
+          // needs no turning round (a flip here called a mirrored part's outside its inside)
+          if (first && first.face.normal.dot(lr.direction) > 0) inside.add(id);
           continue;
         }
-        const hits = rc.intersectObjects([o.mesh, o.group.children[1]], false).filter(x => !cut(x.point));
-        if (hits.length && hits[0].object === o.group.children[1]) inside.add(id);
+        // (the inside mesh is hit even while hidden: a raycast does not look at visibility)
+        const hits = rc.intersectObjects([o.mesh, o.back], false).filter(x => !cut(x.point));
+        if (hits.length && hits[0].object === o.back) inside.add(id);
       }
     }
     const was = this.insideIds || new Set();
-    if (inside.size === was.size && [...inside].every(id => was.has(id))) return;
+    if (inside.size === was.size && [...inside].every(id => was.has(id))) return changed;
     const set = (id, on) => {
       const o = this.objs.get(id);
       if (!o?.body) return;
-      const back = o.group.children[1];
+      const back = o.back;
       if (on) {
         o.seeThrough ||= new THREE.MeshLambertMaterial({ side: THREE.BackSide, transparent: true, opacity: 0.35, depthWrite: false, flatShading: true });
         o.seeThrough.color.copy(o.body.color);
@@ -1075,6 +1213,18 @@ export class Viewer {
     for (const id of was) if (!inside.has(id)) set(id, false);
     for (const id of inside) if (!was.has(id)) set(id, true);
     this.insideIds = inside;
+    return true;
+  }
+  /** The inside of a part's walls (its back faces) is drawn only where it can be seen: the part is
+   *  being cut, it is open, or the camera is in its box. A closed part's back faces always lie
+   *  behind its front ones, and drawing them anyway was a second draw of every part every frame.
+   *  While a part shows a preview, its own meshes stay hidden. Returns whether it changed. */
+  showBack(id, o) {
+    if (!o.back || o.hiddenFor) return false;
+    const on = !!(o.open || o.camIn || this.cutHere(id));
+    if (o.back.visible === on) return false;
+    o.back.visible = on;
+    return true;
   }
 
   // ---- cut view: only the selected parts (all of them when none is selected) ------------------
@@ -1084,7 +1234,7 @@ export class Viewer {
     const plane = [this.clipPlane];
     const set = (m, on) => { if (!m) return; if (!!m.clippingPlanes !== on) { m.clippingPlanes = on ? plane : null; m.needsUpdate = true; } };
     const all = this.clipOn && !this.selected.size;
-    for (const [id, o] of this.objs) { const c = this.cutHere(id); set(o.body, c); set(o.insideMat, c); set(o.seeThrough, c); }
+    for (const [id, o] of this.objs) { const c = this.cutHere(id); set(o.body, c); set(o.insideMat, c); set(o.overMat, c); set(o.seeThrough, c); this.showBack(id, o); }
     set(this.mats.edgeSel, this.clipOn);
     set(this.mats.edge, all);
     set(this.mats.hole, all);
@@ -1120,9 +1270,13 @@ export class Viewer {
       if (!m?.color) continue;
       if (k === 'guide') m.color.setHex(s[2]);
       else if (k === 'inside') { m.color.setHex(s[1]); for (const o of this.objs.values()) o.insideMat?.color.setHex(s[1]); }
+      else if (k === 'pickDim') m.color.setHex(s[1]);   // the second kind of pick: dark, below the part's own gray (mono guide gray matched it)
       else if (/sel|pick|box|handle/i.test(k)) m.color.setHex(s[0]);
     }
     this.outlineMat.uniforms.color.value.setHex(s[0]);
+    this.overColor = s[0];
+    for (const o of this.objs.values()) o.overMat?.color.setHex(s[0]);
+    this.bedLines?.material.color.setHex(s[2]);
     this.request();
   }
 
@@ -1130,7 +1284,7 @@ export class Viewer {
   setViewColors(c) {
     if (c.bg) { this.bgColor = new THREE.Color(c.bg).getHex(); if (!this.bgImage) this.renderer.setClearColor(this.bgColor, 1); }
     if (c.select) { this.mats.edgeSel.color.set(c.select); this.mats.pick.color.set(c.select); this.outlineMat.uniforms.color.value.set(c.select); this.hot.color.set(c.select); }
-    if (c.inside) { this.mats.inside.color.set(c.inside); for (const o of this.objs.values()) o.insideMat?.color.set(c.inside); }
+    if (c.inside) { this.mats.inside.color.set(c.inside); this.mats.pickDim.color.set(c.inside); for (const o of this.objs.values()) o.insideMat?.color.set(c.inside); }
     if (c.guide) { this.guideColor = new THREE.Color(c.guide).getHex(); this.mats.guide?.color.set(c.guide); }
     if (c.plate || c.grid || c.gridMajor) {
       this.plateColors = { ...this.plateColors, ...Object.fromEntries(['plate', 'grid', 'gridMajor'].filter(k => c[k]).map(k => [k, c[k]])) };
@@ -1293,6 +1447,70 @@ export class Viewer {
   // ---- plate, cut, camera -------------------------------------------------------------------
   /** Plate w x d mm centred on 0, a line every `every` mm from the centre, a darker line
    *  every 5 or 10 of them, and the edges. */
+  /** The printer's build volume {w, d, h} in mm, centred on the plate's middle, or null: a dashed
+   *  outline on the plate and up to its height, apart from the grid by its dashes. */
+  setBed(bed) {
+    if (this.bedLines) { this.scene.remove(this.bedLines); this.bedLines.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); this.bedLines = null; }
+    this.bed = bed && bed.w > 0 && bed.d > 0 ? bed : null;
+    if (this.bed) {
+      const x = this.bed.w / 2, y = this.bed.d / 2, z = this.bed.h > 0 ? this.bed.h : 0, p = [];
+      const c = [[-x, -y], [x, -y], [x, y], [-x, y]];
+      for (let i = 0; i < 4; i++) {
+        const [a, b] = [c[i], c[(i + 1) % 4]];
+        p.push(a[0], a[1], 0.02, b[0], b[1], 0.02);
+        if (z) p.push(a[0], a[1], z, b[0], b[1], z, a[0], a[1], 0.02, a[0], a[1], z);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+      const lines = new THREE.LineSegments(g, new THREE.LineDashedMaterial({ color: this.guideColor ?? 0x6a6a6a, dashSize: 4, gapSize: 3 }));
+      lines.computeLineDistances();
+      lines.raycast = () => {};
+      // the bed's area a shade lighter than the plate round it (the outline alone was lost in the grid)
+      const fill = new THREE.Mesh(new THREE.PlaneGeometry(this.bed.w, this.bed.d), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.045, depthWrite: false }));
+      fill.position.z = -0.004;
+      fill.raycast = () => {};
+      lines.add(fill);
+      this.bedLines = lines;
+      this.scene.add(lines);
+    }
+    this.request();
+  }
+
+  /** Stripe the faces that hang out more than deg from upright, or deg null for none. A face
+   *  overhangs when its outward normal n has n.z < -sin(deg): at 45 deg, a face tilted 60 deg from
+   *  upright (n.z = -sin 60 = -0.87) is striped, one tilted 30 deg (n.z = -0.5) is not, and a
+   *  flat ceiling (n.z = -1) is. Faces within 0.05 mm of the plate rest on it and stay plain.
+   *  They face down, so they show from below (the Bottom view). */
+  setOverhangs(deg) {
+    this.overhangDeg = deg;
+    if (deg != null) this.overSin.value = Math.sin((deg * Math.PI) / 180);
+    for (const o of this.objs.values()) if (o.over && !o.hiddenFor) o.over.visible = deg != null;   // (a preview sets it as it ends)
+    this.request();
+  }
+  /** One part's stripe material: its own, so only parts being cut are cut. The face's normal
+   *  comes from the screen-space change of its world position (outward on a front face). */
+  overhangMat(cut) {
+    this.overSin ||= { value: Math.sin(Math.PI / 4) };
+    const m = new THREE.MeshBasicMaterial({ color: this.overColor ?? 0xffffff, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+      depthWrite: false, clippingPlanes: cut });
+    m.onBeforeCompile = sh => {
+      sh.uniforms.overSin = this.overSin;
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>
+varying vec3 vOverPos;`)
+        .replace('#include <project_vertex>', `#include <project_vertex>
+  vOverPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+varying vec3 vOverPos;
+uniform float overSin;`)
+        .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+  vec3 overN = normalize(cross(dFdx(vOverPos), dFdy(vOverPos)));
+  if (overN.z > -overSin || vOverPos.z < 0.05) discard;
+  if (mod(gl_FragCoord.x + gl_FragCoord.y, 10.0) > 3.0) discard;`);
+    };
+    m.customProgramCacheKey = () => 'overhang';
+    return m;
+  }
+
   setPlate({ w, d, every }) {
     if (this.plate) {
       this.scene.remove(this.plate);

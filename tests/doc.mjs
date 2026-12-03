@@ -107,5 +107,22 @@ const d6 = new Doc();
 await Project.open(dir2, d6);
 ok('compaction + reopen', d6.top(id5).xform.pos[0] === 250 && d6.at === 251, `x ${d6.top(id5)?.xform.pos[0]}, ${d6.at} steps`);
 
+// a fit group: the part fitted into comes first whatever order they were picked in, its settings
+// live in the group, and the child inside it can still be moved
+{
+  const d = new Doc();
+  const a = d.add(shape('tube'));
+  const b = d.add(shape('box'));
+  const id = d.fit(a, [b], { contact: 10, inside: [{ normal: [0, 0, 1], d: 0, point: [0, 0, 0] }] });
+  const g = d.top(id);
+  ok('fit group: the host is children[0]', g.kind === 'group' && g.mode === 'fit' && g.children[0].id === a && g.children[1].id === b);
+  ok('fit group: both parts left the list', d.parts.length === 1, `${d.parts.length} top-level`);
+  d.updateChild(b, 'Move the shelf', q => { q.xform.pos[0] = 5; });
+  ok('updateChild reaches a group child', d.find(b).part.xform.pos[0] === 5 && d.at === 4, `x ${d.find(b).part.xform.pos[0]}, ${d.at} steps`);
+  d.undo();
+  ok('undo takes a child move back', d.find(b).part.xform.pos[0] === 0);
+  ok('ungroup gives both parts back', d.ungroup(id).length === 2 && d.parts.length === 2);
+}
+
 console.log(fail ? `${fail} FAILED` : 'all passed');
 process.exit(fail ? 1 : 0);

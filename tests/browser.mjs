@@ -128,7 +128,7 @@ try {
   await keys('Control', 'z');
   await sleep(800);
   step('undo removes the step', (await vol()) === v1);
-  await keys('Control', 'y');
+  await keys('Control', 'Shift', 'z');
   await sleep(800);
   step('redo brings it back', (await vol()) === v2);
 
@@ -152,7 +152,7 @@ try {
   await keys('Control', 'z');
   await sleep(800);
   step('history: Ctrl+Z undoes a history step', (await vol()) === v1, `${await vol()}`);
-  await keys('Control', 'y');
+  await keys('Control', 'Shift', 'z');
   await sleep(800);
 
   // import, drag
@@ -278,7 +278,7 @@ try {
   step('move step', Math.abs(m1[0] - m0[0] - 0.5) < 1e-6 && Math.abs(m2[0] - m1[0] - 5) < 1e-6, `${m0} -> ${m1} -> ${m2}`);
 
   // grid size from the header
-  await menuItem('View', 'Grid...');
+  await menuItem('View', 'Grid and printer...');
   const wIn = await page.evaluateHandle(() => [...document.querySelectorAll('.pop .field')].find(f => f.querySelector('label').textContent === 'Width').querySelector('input'));
   await wIn.click(); await wIn.type('300'); await wIn.press('Enter');
   const gs = await waitStatus(/Grid \d/, 5000).catch(() => '');
@@ -369,17 +369,31 @@ try {
   const rz = await fv('Z');
   step('Z ring turns in 15 degree steps', Math.abs(Math.abs(rz) - 90) < 1e-3, `rotation Z ${rz}`);
   await shot('5c-handles');
-  // the Rotation Rings button: lit and the rings on until pressed again, through a change of part
-  const ringState = () => page.evaluate(() => { const b = [...document.querySelectorAll('.inspector .btn')].find(n => n.textContent === 'Rotation Rings'); return { on: document.getElementById('view').viewer.ringsOn, lit: !!b?.classList.contains('go'), found: !!b }; });
-  await click('.inspector .btn', 'Rotation Rings'); await sleep(200);
+  // the Turn rings button: lit and the rings on until pressed again, through a change of part
+  const ringState = () => page.evaluate(() => {
+    const b = [...document.querySelectorAll('.inspector .btn')].find(n => n.textContent === 'Turn rings');
+    const i = document.querySelector('.overlay.tl .viewbtn[aria-label="Turn rings"]');
+    return { on: document.getElementById('view').viewer.ringsOn, lit: !!b?.classList.contains('go'), found: !!b, icon: !!i, iconLit: !!i?.classList.contains('on') };
+  });
+  await click('.inspector .btn', 'Turn rings'); await sleep(200);
   const rOn = await ringState();
   await addShape('Cylinder'); await sleep(600);
   const rKept = await ringState();
-  await click('.inspector .btn', 'Rotation Rings'); await sleep(200);
+  await click('.inspector .btn', 'Turn rings'); await sleep(200);
   const rOff = await ringState();
   await keys('Control', 'z'); await sleep(500);   // the cylinder away again: later steps count parts
-  step('Rotation Rings button: lit while on, stays on for another part, off when pressed again',
+  step('Turn rings button: lit while on, stays on for another part, off when pressed again',
     rOn.on && rOn.lit && rKept.on && rKept.lit && !rOff.on && !rOff.lit, JSON.stringify({ rOn, rKept, rOff }));
+  // the same switch as an icon under the view buttons: it lights with the panel button
+  step('Turn rings icon: in the view bar and lit with the panel button',
+    rOn.icon && rOn.iconLit && rKept.iconLit && !rOff.iconLit, JSON.stringify({ icon: rOn.icon, lit: [rOn.iconLit, rKept.iconLit, rOff.iconLit] }));
+  // and the icon itself turns them on
+  await page.click('.overlay.tl .viewbtn[aria-label="Turn rings"]'); await sleep(200);
+  const rIcon = await ringState();
+  await page.click('.overlay.tl .viewbtn[aria-label="Turn rings"]'); await sleep(200);
+  const rIconOff = await ringState();
+  step('Turn rings icon switches them, and the panel button follows',
+    rIcon.on && rIcon.lit && rIcon.iconLit && !rIconOff.on && !rIconOff.lit && !rIconOff.iconLit, JSON.stringify({ rIcon, rIconOff }));
 
   // edge shaper on one picked wall: a fresh 20 mm box, fillet the top edge of its front wall only
   await addShape('Box');
@@ -403,6 +417,52 @@ try {
   const vf = await vol();
   await keys('f'); await page.evaluate(() => document.getElementById('view').viewer.view('iso', [document.getElementById('view').viewer.handleFor].filter(Boolean))); await shot('5d-picked-edge');
   step('edge shaper: one picked wall', /1 wall picked/.test(note) && vf < 8 && vf > 7.97, `${note.slice(0, 20)} | vol ${vf} cm3`);
+
+  // Fit: a slab made oversize, cut back to the bore of a tube and welded into it
+  await addShape('Tube');
+  await sleep(600);
+  // well clear of everything the steps above left on the plate, or the clicks pick those
+  await field('Center X', 0); await field('Center Y', 200);
+  await field('Diameter', 40); await field('Wall', 3);
+  const tubeId = await page.evaluate(() => document.getElementById('view').viewer.handleFor);
+  await addShape('Box');
+  await sleep(600);
+  await field('Width', 50); await field('Depth', 8); await field('Height', 4);
+  await field('Center X', 0); await field('Center Y', 200); await field('Bottom Z', 8);
+  const slabId = await page.evaluate(() => document.getElementById('view').viewer.handleFor);
+  await page.evaluate(ids => document.getElementById('view').viewer.view('iso', ids), [tubeId, slabId]);
+  await sleep(500);
+  // where to click: inside the bore on the side the camera can see into, and the slab's top at
+  // the end nearer the camera, where it sticks out past the tube
+  const spot = (id, what) => page.evaluate(({ id, what }) => {
+    const v = document.getElementById('view').viewer, o = v.objs.get(id);
+    o.group.updateMatrixWorld();
+    const w = o.mesh.position.clone().set(0, 0, 0).applyMatrix4(o.group.matrixWorld), cam = v.camera.position;
+    let dx = w.x - cam.x, dy = w.y - cam.y;
+    const L = Math.hypot(dx, dy) || 1;
+    dx /= L; dy /= L;
+    const local = what === 'bore' ? [dx * 16.5, dy * 16.5, 15] : [dx > 0 ? -22 : 22, 0, 4];
+    const p = o.mesh.position.clone().set(...local).applyMatrix4(o.group.matrixWorld).project(v.camera);
+    const r = v.renderer.domElement.getBoundingClientRect();
+    return [r.left + ((p.x + 1) / 2) * r.width, r.top + ((1 - p.y) / 2) * r.height];
+  }, { id, what });
+  await click('.inspector .btn', 'Fit');
+  await sleep(200);
+  await page.mouse.click(...(await spot(tubeId, 'bore')));
+  await sleep(300);
+  await page.mouse.click(...(await spot(slabId, 'top')));
+  await sleep(300);
+  const fitNote = await page.$$eval('aside .note', ns => ns.map(n => n.textContent).find(t => / into /.test(t)) || '');
+  await click('aside .btn', 'Apply');
+  await waitStatus(/cut back to .* welded in|ERROR/);
+  await sleep(800);
+  const fitDims = await page.$$eval('.inspector .dims .d b', bs => bs.map(b => +b.textContent));
+  const fitRow = (await parts()).find(t => /Fit 1/.test(t)) || '';
+  await shot('5e-fit');
+  step('fit: the slab is cut back to the bore and welded in',
+    /Box \d+ into Tube \d+/.test(fitNote) && /fit/.test(fitRow) && fitDims[0] > 39.9 && fitDims[0] < 40.1,
+    `${fitNote.slice(0, 44)} | ${fitRow} | outer ${fitDims.join(' x ')} (the slab alone is 50 long)`);
+  // (the projects part below reloads the page, so these parts need no clearing up)
 
   // projects: home folder picked once, project named, reopened by itself after a reload.
   // The picker is stood in by the browser's private storage, so no dialog is needed. That
@@ -442,7 +502,7 @@ try {
   await click('dialog[open] .btn', 'Reopen');
   const undone = await waitStatus(/Opened|ERROR/, 15000).catch(e => e.message);
   step('Reopen with the last action undone first', /Opened Test case: 1 parts/.test(undone) && /undone: Add Cylinder/.test(undone), undone);
-  await keys('Control', 'y'); await sleep(800);
+  await keys('Control', 'Shift', 'z'); await sleep(800);
   await menuItem('File', 'Open...');
   await page.waitForSelector('dialog[open] .projlist');
   const listed = await page.$$eval('dialog[open] .projlist .btn', b => b.map(x => x.textContent));

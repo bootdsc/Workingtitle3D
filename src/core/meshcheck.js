@@ -21,8 +21,68 @@ export class BigMap {
   [Symbol.iterator]() { return this.entries(); }
 }
 
+/** Each welded point's triangles as one typed table: the faces at point v are
+ *  list[start[v]] .. list[start[v + 1] - 1], in face order. A click on a face used to weld the
+ *  whole mesh and build a map over every triangle, every click; now each mesh is welded once and
+ *  its table kept while the mesh lives (the last few meshes only, so big ones are not all held).
+ *  idx: a weld already made (not kept then). Shared by the face, wall and smooth floods. */
+const vfSeen = new WeakMap(), vfRecent = [];
+export function vertFaces(t, idx = null) {
+  const given = !!idx;
+  if (!given) { const c = vfSeen.get(t); if (c) return c; }
+  let nv = 0;
+  if (given) { for (let i = 0; i < idx.length; i++) if (idx[i] >= nv) nv = idx[i] + 1; }
+  else ({ idx, nv } = weld(t));
+  const start = new Int32Array(nv + 1);
+  for (let i = 0; i < idx.length; i++) start[idx[i] + 1]++;
+  for (let v = 0; v < nv; v++) start[v + 1] += start[v];
+  const list = new Int32Array(idx.length), at = start.slice(0, nv);
+  for (let i = 0; i < idx.length; i++) list[at[idx[i]]++] = (i / 3) | 0;
+  const r = { idx, start, list };
+  if (given) return r;
+  vfSeen.set(t, r);
+  vfRecent.push(new WeakRef(t));
+  if (vfRecent.length > 4) { const old = vfRecent.shift().deref(); if (old && old !== t) vfSeen.delete(old); }
+  return r;
+}
+
+/** The smooth face round a triangle: a flood over shared vertices while neighbouring facets
+ *  turn less than 30 degrees, so a click on a round wall takes the whole wall, not one facet.
+ *  Shared by the page (picking) and the kernel (finding the pick again). */
+export function smoothRegion(t, seed, idx = null) {
+  const nrm = f => {
+    const i = f * 9;
+    const ux = t[i + 3] - t[i], uy = t[i + 4] - t[i + 1], uz = t[i + 5] - t[i + 2];
+    const vx = t[i + 6] - t[i], vy = t[i + 7] - t[i + 1], vz = t[i + 8] - t[i + 2];
+    const n = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx], l = Math.hypot(...n) || 1;
+    return n.map(v => v / l);
+  };
+  const { idx: id, start, list } = vertFaces(t, idx);
+  const smooth = Math.cos((30 * Math.PI) / 180);
+  const seen = new Uint8Array(t.length / 9), stack = [seed], out = [];
+  seen[seed] = 1;
+  while (stack.length) {
+    const f = stack.pop(), nf = nrm(f);
+    out.push(f);
+    for (let k = 0; k < 3; k++) {
+      const v = id[f * 3 + k];
+      for (let j = start[v]; j < start[v + 1]; j++) {
+        const g = list[j];
+        if (seen[g]) continue;
+        const ng = nrm(g);
+        if (ng[0] * nf[0] + ng[1] * nf[1] + ng[2] * nf[2] < smooth) continue;
+        seen[g] = 1; stack.push(g);
+      }
+    }
+  }
+  return out;
+}
+
 /** Weld coincident vertices on a WELD grid. Returns positions and a 3-per-triangle index.
- *  An open-addressing table of grid cells: no strings, a few typed arrays. */
+ *  An open-addressing table of grid cells: no strings, a few typed arrays. The kept points grow
+ *  as they are found (a closed mesh has about one for every six corners; room for every corner,
+ *  twice over in doubles, was 48 bytes a corner), and their grid cells are kept as 32-bit whole
+ *  numbers until a point lies too far out for that, or is not a number. */
 export function weld(tris, tol = WELD) {
   const n = tris.length / 3;
   const idx = new Int32Array(n);
@@ -30,8 +90,10 @@ export function weld(tris, tol = WELD) {
   while (cap < n * 2) cap *= 2;
   const mask = cap - 1;
   const table = new Int32Array(cap).fill(-1);
-  const Q = new Float64Array(n * 3);   // grid cell of each kept vertex
-  const pos = new Float64Array(n * 3);
+  let room = Math.max(16, Math.ceil(n / 2));
+  let Q = new Int32Array(room * 3);   // grid cell of each kept vertex
+  let pos = new Float64Array(room * 3);
+  let wide = false;
   let nv = 0;
   for (let i = 0; i < n; i++) {
     const x = tris[i * 3], y = tris[i * 3 + 1], z = tris[i * 3 + 2];
@@ -43,6 +105,15 @@ export function weld(tris, tol = WELD) {
       if (v < 0) {
         v = nv++;
         table[h] = v;
+        if (v === room) {
+          room *= 2;
+          const q2 = wide ? new Float64Array(room * 3) : new Int32Array(room * 3), p2 = new Float64Array(room * 3);
+          q2.set(Q); p2.set(pos); Q = q2; pos = p2;
+        }
+        // a cell too far out for 32 bits (or not a number) turns the cells to doubles: those kept
+        // so far carry over exactly, and such a cell never equals a 32-bit one, so looking one up
+        // needs no check
+        if (!wide && ((qx | 0) !== qx || (qy | 0) !== qy || (qz | 0) !== qz)) { wide = true; Q = Float64Array.from(Q); }
         Q[v * 3] = qx; Q[v * 3 + 1] = qy; Q[v * 3 + 2] = qz;
         pos[v * 3] = x; pos[v * 3 + 1] = y; pos[v * 3 + 2] = z;
         break;
@@ -126,9 +197,9 @@ export function report(tris, tol = WELD) {
 /** Feature lines: every edge where the two faces meet at more than `angle` degrees, and every
  *  open edge, as segments (6 numbers each). Typed arrays and one sort, for the worker: the
  *  view's own version took 4 s on the page for 1.2 million triangles. */
-export function featureEdges(tris, angle = 40) {
+export function featureEdges(tris, angle = 40, w = weld(tris)) {
   const n = tris.length / 9;
-  const { pos, idx, nv } = weld(tris);
+  const { pos, idx, nv } = w;
   const N = new Float32Array(n * 3);
   for (let f = 0; f < n; f++) {
     const a = idx[f * 3] * 3, b = idx[f * 3 + 1] * 3, c = idx[f * 3 + 2] * 3;
@@ -165,26 +236,34 @@ export function featureEdges(tris, angle = 40) {
 }
 
 /** Where a mesh is not closed: every open, over-shared or wrongly turned edge as a segment
- *  (6 numbers each), for drawing. */
-export function faultEdges(tris, tol = WELD) {
+ *  (6 numbers each), for drawing. Counted as report() counts: each use of an edge is one number
+ *  (the edge both ways round, doubled, plus 1 when it runs from the higher point to the lower),
+ *  sorted, so an edge's uses sit together and the last bit says which way each runs. The two maps
+ *  this kept took seconds and hundreds of MB on a big model. */
+export function faultEdges(tris, tol = WELD, w = weld(tris, tol)) {
   const n = tris.length / 9;
-  const { pos, idx, nv } = weld(tris, tol);
-  const und = new BigMap(), dir = new BigMap();
+  const { pos, idx, nv } = w;
+  const K = new Float64Array(n * 3);
+  let m = 0;
   for (let t = 0; t < n; t++) {
     const a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2];
     if (a === b || b === c || a === c) continue;
-    for (const [p, q] of [[a, b], [b, c], [c, a]]) {
-      const u = p < q ? p * nv + q : q * nv + p;
-      und.set(u, (und.get(u) || 0) + 1);
-      dir.set(p * nv + q, (dir.get(p * nv + q) || 0) + 1);
-    }
+    K[m++] = a < b ? (a * nv + b) * 2 : (b * nv + a) * 2 + 1;
+    K[m++] = b < c ? (b * nv + c) * 2 : (c * nv + b) * 2 + 1;
+    K[m++] = c < a ? (c * nv + a) * 2 : (a * nv + c) * 2 + 1;
   }
+  const S = K.subarray(0, m).sort();
   const out = [];
   let open = 0, over = 0, flipped = 0;
-  for (const [u, c] of und) {
-    const p = Math.floor(u / nv), q = u % nv;
-    const bad = c === 1 ? (open++, 1) : c > 2 ? (over++, 1) : (dir.get(p * nv + q) > 1 || dir.get(q * nv + p) > 1) ? (flipped++, 1) : 0;
-    if (bad) out.push(pos[p * 3], pos[p * 3 + 1], pos[p * 3 + 2], pos[q * 3], pos[q * 3 + 1], pos[q * 3 + 2]);
+  for (let i = 0; i < m;) {
+    const u = Math.floor(S[i] / 2);
+    let j = i, back = 0;
+    for (; j < m && S[j] < (u + 1) * 2; j++) back += S[j] % 2;
+    const c = j - i;
+    // two uses: wrongly turned when both run the same way
+    const bad = c === 1 ? (open++, 1) : c > 2 ? (over++, 1) : back !== 1 ? (flipped++, 1) : 0;
+    if (bad) { const p = Math.floor(u / nv), q = u % nv; out.push(pos[p * 3], pos[p * 3 + 1], pos[p * 3 + 2], pos[q * 3], pos[q * 3 + 1], pos[q * 3 + 2]); }
+    i = j;
   }
   return { segs: Float32Array.from(out), open, over, flipped };
 }
@@ -227,9 +306,13 @@ export function repair(tris, tol = WELD, opts = {}) {
     if (openCount(c.faces, c.pos.length / 3) < openCount(best.faces, best.pos.length / 3)) best = c;
   }
   const pos = Array.from(best.pos), faces = best.faces;
-  let reoriented = orient(pos, faces);   // holes are traced along the winding, so fix it first
+  // keepWinding: the caller already settled which way every face points, by something that
+  // knows more than shared edges do. Following neighbours would undo it on a mesh of sheets.
+  let reoriented = opts.keepWinding ? 0 : orient(pos, faces);   // holes are traced along the winding, so fix it first
   const tjunctions = splitTJunctions(pos, faces, Math.max(best.tol, Math.min(gap, 0.1)));
   const { holes, skipped } = fillHoles(pos, faces, maxHole);
+  // the fills come in with no winding of their own, so they are always brought into line; what
+  // keepWinding protects is the winding the caller arrived with, settled by more than edges
   if (holes) reoriented += orient(pos, faces);
   let out = new Float32Array(faces.length * 3);
   for (let i = 0; i < faces.length; i++) {
@@ -237,7 +320,7 @@ export function repair(tris, tol = WELD, opts = {}) {
     out[i * 3] = pos[v * 3]; out[i * 3 + 1] = pos[v * 3 + 1]; out[i * 3 + 2] = pos[v * 3 + 2];
   }
   let flipped = false;
-  if (out.length && volume(out) < 0) { flipAll(out); flipped = true; }
+  if (!opts.keepWinding && out.length && volume(out) < 0) { flipAll(out); flipped = true; }
   return { tris: out, fixes: { welded: n * 3 - best.nv, degenerate: best.degenerate, duplicates: best.duplicates,
     tjunctions, holes, holesLeft: skipped, reoriented, flipped, before, after: report(out, tol) } };
 }
@@ -318,6 +401,25 @@ function splitTJunctions(pos, faces, tol) {
     if (!open.length) break;
     const verts = [...onBoundary];
     const eps = Math.max(tol, 1e-4);
+    // Only a vertex within eps of an edge can sit on it, so bucket the boundary vertices into
+    // cells about one edge across and test an edge against the few in the cells it crosses.
+    // Testing every boundary vertex against every open edge is the boundary squared: on a skin
+    // with sixty thousand open edges that is minutes, and it was 92% of a Repair.
+    const elen = i => {
+      const f = (i / 3) | 0, c = i % 3;
+      const a = faces[f * 3 + c] * 3, b = faces[f * 3 + (c + 1) % 3] * 3;
+      return Math.hypot(pos[b] - pos[a], pos[b + 1] - pos[a + 1], pos[b + 2] - pos[a + 2]);
+    };
+    let mean = 0;
+    for (const i of open) mean += elen(i);
+    const g = Math.max(eps, mean / open.length, 1e-9);
+    const cell = (x, y, z) => `${Math.floor(x / g)},${Math.floor(y / g)},${Math.floor(z / g)}`;
+    const bucket = new Map();
+    for (const v of verts) {
+      const k = cell(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
+      const l = bucket.get(k);
+      if (l) l.push(v); else bucket.set(k, [v]);
+    }
     const done = new Set();
     let did = 0;
     for (const i of open) {
@@ -326,18 +428,26 @@ function splitTJunctions(pos, faces, tol) {
       const c = i % 3;
       const a = faces[f * 3 + c], b = faces[f * 3 + (c + 1) % 3], o = faces[f * 3 + (c + 2) % 3];
       const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
-      const dx = pos[b * 3] - ax, dy = pos[b * 3 + 1] - ay, dz = pos[b * 3 + 2] - az;
+      const bx = pos[b * 3], by = pos[b * 3 + 1], bz = pos[b * 3 + 2];
+      const dx = bx - ax, dy = by - ay, dz = bz - az;
       const len2 = dx * dx + dy * dy + dz * dz;
       if (len2 <= 0) continue;
       let hit = -1, hitT = 0;
-      for (const v of verts) {
-        if (v === a || v === b) continue;
-        const wx = pos[v * 3] - ax, wy = pos[v * 3 + 1] - ay, wz = pos[v * 3 + 2] - az;
-        const t = (wx * dx + wy * dy + wz * dz) / len2;
-        if (t <= 1e-6 || t >= 1 - 1e-6) continue;
-        const ex = wx - t * dx, ey = wy - t * dy, ez = wz - t * dz;
-        if (ex * ex + ey * ey + ez * ez > eps * eps) continue;
-        if (hit < 0 || t < hitT) { hit = v; hitT = t; }   // nearest to a; later passes take the rest
+      const i0 = Math.floor((Math.min(ax, bx) - eps) / g), i1 = Math.floor((Math.max(ax, bx) + eps) / g);
+      const j0 = Math.floor((Math.min(ay, by) - eps) / g), j1 = Math.floor((Math.max(ay, by) + eps) / g);
+      const k0 = Math.floor((Math.min(az, bz) - eps) / g), k1 = Math.floor((Math.max(az, bz) + eps) / g);
+      for (let gi = i0; gi <= i1; gi++) for (let gj = j0; gj <= j1; gj++) for (let gk = k0; gk <= k1; gk++) {
+        const list = bucket.get(`${gi},${gj},${gk}`);
+        if (!list) continue;
+        for (const v of list) {
+          if (v === a || v === b) continue;
+          const wx = pos[v * 3] - ax, wy = pos[v * 3 + 1] - ay, wz = pos[v * 3 + 2] - az;
+          const t = (wx * dx + wy * dy + wz * dz) / len2;
+          if (t <= 1e-6 || t >= 1 - 1e-6) continue;
+          const ex = wx - t * dx, ey = wy - t * dy, ez = wz - t * dz;
+          if (ex * ex + ey * ey + ez * ez > eps * eps) continue;
+          if (hit < 0 || t < hitT) { hit = v; hitT = t; }   // nearest to a; later passes take the rest
+        }
       }
       if (hit < 0) continue;
       faces[f * 3] = a; faces[f * 3 + 1] = hit; faces[f * 3 + 2] = o;
@@ -377,20 +487,28 @@ function fillHoles(pos, faces, maxHole = 0) {
     fan(pos, faces, loop);
     holes++;
   };
+  // where each point sits in the walk so far. A plain search of the loop for every point added
+  // is the length squared, which on one rim of a few tens of thousands of points is minutes.
+  const at = new Map();
   for (const start of [...next.keys()]) {
     while (next.get(start)?.length) {
       const loop = [start];
+      at.clear();
+      at.set(start, 0);
       let v = start, ok = false;
       for (let guard = 0; guard < 1e6; guard++) {
         const l = next.get(v);
         if (!l || !l.length) break;
         v = l.pop();
         if (v === start) { ok = true; break; }
-        const seenAt = loop.indexOf(v);
-        if (seenAt >= 0) {   // figure-eight: close the inner loop here, carry on with the outer one
-          close([v, ...loop.splice(seenAt + 1)]);
+        const seenAt = at.get(v);
+        if (seenAt !== undefined) {   // figure-eight: close the inner loop here, carry on with the outer one
+          const tail = loop.splice(seenAt + 1);
+          for (const x of tail) at.delete(x);
+          close([v, ...tail]);
           continue;
         }
+        at.set(v, loop.length);
         loop.push(v);
       }
       if (!ok || loop.length < 3) continue;

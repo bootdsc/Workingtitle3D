@@ -116,7 +116,8 @@ try {
     }, b64, pts);
   };
   const near = (a, b, d = 40) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) < d;
-  const GLOW = [0x7d, 0xcf, 0x7d];
+  // the lit color of the scheme in use (High contrast by default: white)
+  const GLOW = await page.evaluate(() => { const v = getComputedStyle(document.documentElement).getPropertyValue('--glow').trim().replace('#', ''); return [0, 2, 4].map(i => parseInt(v.slice(i, i + 2), 16)); });
 
   // ---- the tab on load ------------------------------------------------------------------------------
   step('Shape tools is the tab on load', await page.$eval('.tabs button.on', b => b.textContent) === 'Shape tools');

@@ -126,7 +126,7 @@ try {
       await sleep(250);
       return;
     }
-    throw new Error('no row ' + name);
+    throw new Error('no row ' + name + ' among: ' + (await parts()).join(' | '));
   };
   // the first change asks about a project folder (folder access is off here): say OK once
   const closeAsk = async () => { await sleep(150); for (const b of await page.$$('dialog[open] .btn')) { await b.click(); await sleep(150); break; } };
@@ -187,7 +187,7 @@ try {
 
   // align: two parts, Z max lines their tops up; Ungroup greyed with no group selected
   await selectRow('Box 1'); await selectRow('Cone 1', true);
-  const ugOff = await page.$$eval('.inspector .btn', bs => bs.find(b => b.textContent === 'Ungroup')?.disabled);
+  const ugOff = await page.$$eval('.inspector .btn', bs => { const b = bs.find(b => b.textContent === 'Ungroup'); return !!b && (b.disabled || b.classList.contains('off')); });
   const rows = await page.$$('.inspector .row.align');
   for (const b of await rows[0].$$('.btn')) if ((await b.evaluate(n => n.textContent)) === 'Left') { await b.click(); break; }   // X: Left (was Min)
   await settle();
@@ -195,7 +195,9 @@ try {
   for (const nm of ['Box 1', 'Cone 1']) { await selectRow(nm); xs.push(await page.$$eval('.inspector .field', fs => { const f = fs.find(f => /^(Width|Diameter|Bottom diameter)$/.test(f.querySelector('label').textContent)); const c = fs.find(f => f.querySelector('label').textContent === 'Center X'); return [+c.querySelector('input').value, +(f?.querySelector('input').value || 0)]; })); }
   const left = xs.map(([c, w]) => c - w / 2);
   step('align X min lines up the left sides; Ungroup greyed', ugOff === true && Math.abs(left[0] - left[1]) < 1e-3, `${left.join(' vs ')}, ungroup disabled ${ugOff}`);
-  await keys('Control', 'z'); await settle();
+  // nothing selected: Ctrl+Z takes back the last step (with a part selected it would take back
+  // that part's own last step, which for the part align left in place is the Ungroup)
+  await page.mouse.click(420, 140); await sleep(300); await keys('Control', 'z'); await settle();
 
   // intersect: box and sphere on the same spot
   await selectRow('Box 1'); await field('Center X', 0); await field('Center Y', 0);

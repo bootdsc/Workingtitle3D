@@ -40,8 +40,9 @@ export default {
       const ns = 'http://www.w3.org/2000/svg';
       const poly = document.createElementNS(ns, 'polygon');
       poly.setAttribute('points', pts.map(([d, z]) => `${x(d).toFixed(1)},${y(z).toFixed(1)}`).join(' '));
-      poly.setAttribute('fill', '#2d5a2d');
-      poly.setAttribute('stroke', '#7dcf7d');
+      // the scheme's own colors (an attribute cannot take a CSS variable; a style can)
+      poly.style.fill = 'var(--green-dk)';
+      poly.style.stroke = 'var(--glow)';
       poly.setAttribute('stroke-width', '1.5');
       poly.setAttribute('stroke-linejoin', 'round');
       svg.append(poly);

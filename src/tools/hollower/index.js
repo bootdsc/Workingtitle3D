@@ -3,7 +3,8 @@ import { problem } from './limits.js';
 
 // one box for the grid resolution (presets beside a box that takes any value were redundant)
 export function gridPicker(ui, value, set) {
-  return [ui.tip(ui.numfield('Detail', value, 'mm', v => set(v), { min: 0.001, step: 0.05, digits: 3, lazy: true }), 'The grid size the inside is worked out on: smaller is finer, slower and uses more memory')];
+  // no floor beyond above zero: what fits is the machine's business, and it says what it costs
+  return [ui.tip(ui.numfield('Detail', value, 'mm', v => set(v), { min: 1e-9, step: 0.05, digits: 4, lazy: true }), 'The grid size the inside is worked out on: smaller is finer, slower and uses more memory')];
 }
 
 export default {

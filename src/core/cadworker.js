@@ -1,11 +1,13 @@
 // STEP import, in a worker of its own. The CAD reader is large, so this worker is only started
 // when a STEP file is opened, and stopped again once idle. (STEP export was removed 2026-10-16.)
 import occtimportjs from 'occt-import-js';
-import wasmBinary from 'occt-import-js/dist/occt-import-js.wasm';
+import packedWasm from 'occt-import-js/dist/occt-import-js.wasm';
 import { stepToTris } from './cadread.js';
+import { unpackWasm } from './meshio.js';
 
+// the reader's engine travels deflated in the page (the build packs it, 7.6 MB to 3.1 MB)
 let occt = null;
-const reader = () => (occt ||= occtimportjs({ wasmBinary }));
+const reader = () => (occt ||= unpackWasm(packedWasm).then(wasmBinary => occtimportjs({ wasmBinary })));
 
 self.onmessage = async e => {
   const m = e.data, id = m.id;

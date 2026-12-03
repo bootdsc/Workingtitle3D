@@ -9,7 +9,7 @@
 // Results are cached by recipe key, so moving one part never rebuilds another.
 import Module from 'manifold-3d';
 import { Matrix4, Euler, Quaternion, Vector3 } from 'three';
-import { weld, report, volume, flipAll, repair, bounds, WELD, ToolError } from './meshcheck.js';
+import { weld, report, volume, flipAll, repair, bounds, WELD, ToolError, smoothRegion } from './meshcheck.js';
 import { solidify } from './solidify.js';
 import { decimate } from './decimate.js';
 import { textRings } from './text.js';
@@ -25,7 +25,7 @@ export async function initKernel(wasmBinary) {
 export const toolKernel = () => ({ M, toManifold, toTris });
 
 // ---- recipe keys -------------------------------------------------------------------------
-import { shapeKey } from './doc.js';
+import { shapeKey, arrayPlaces } from './doc.js';
 export { shapeKey };
 
 const cache = new Map();   // key -> Manifold, oldest first
@@ -55,24 +55,124 @@ function place(man, xform) {
 }
 
 // ---- shapes --------------------------------------------------------------------------------
-export const SHAPES = {
-  box: { x: 20, y: 20, z: 20 },
-  cylinder: { d: 20, h: 20, sides: 64 },
-  cone: { d1: 20, d2: 0, h: 20, sides: 64 },
-  sphere: { d: 20, sides: 64 },
-  torus: { d: 20, tube: 4, sides: 64, tubeSides: 24 },
-  wedge: { x: 20, y: 20, z: 20 },
-  tube: { d: 20, wall: 2, h: 20, sides: 64 },
-  fillet: { r: 5, length: 20, sides: 64 },
-  text: { text: 'Text', size: 10, width: 1.7, spacing: 0.8, lineGap: 2.5, h: 2, sx: 100, sy: 100, vertical: false },
-};
+import { SHAPES } from './shapes.js';
+export { SHAPES };
+
+// ISO 68-1 basic profile: H = 0.866025 P, the thread 5H/8 deep; crest flat P/8, root flat P/4,
+// each flank 5P/16 along the axis. depth01(s): 0 at the crest, 1 at the root, for s in pitches
+// with the crest centred on s = 0.
+const THREAD_DEPTH = 5 / 8 * 0.8660254037844386;   // times the pitch
+function depth01(s) {
+  s -= Math.floor(s);
+  if (s < 1 / 16 || s >= 15 / 16) return 0;
+  if (s < 6 / 16) return (s - 1 / 16) / (5 / 16);
+  if (s < 10 / 16) return 1;
+  return (15 / 16 - s) / (5 / 16);
+}
+/** A single-start right-hand thread as a solid, z = 0 to h: the cross-section at z = 0 (round
+ *  once = one pitch along the profile) extruded with one full turn per pitch. The section at
+ *  height z is the one at 0 turned by +360 z / P (counterclockwise seen from above), so a point
+ *  on the crest climbs P per turn counterclockwise: right-handed (tests/threads.mjs checks it).
+ *  grow: added to every radius (negative for a bolt's clearance, positive for a hole's). */
+function threadSolid(d, pitch, h, grow, sides) {
+  const { Manifold, CrossSection } = M;
+  const R = d / 2 + grow, depth = THREAD_DEPTH * pitch;
+  if (!(R - depth > 0)) throw new ToolError('thread: the pitch is too coarse for that diameter.');
+  const at = new Set();
+  for (let i = 0; i < sides; i++) at.add(i / sides);
+  for (const c of [1 / 16, 6 / 16, 10 / 16, 15 / 16]) at.add(c);   // the profile's corners, exactly
+  const ring = [...at].sort((a, b) => a - b).map(s => {
+    const r = R - depth * depth01(s), a = 2 * Math.PI * s;
+    return [r * Math.cos(a), r * Math.sin(a)];
+  });
+  const cs = new CrossSection([ring], 'Positive');
+  const turns = h / pitch;
+  // a copy of the section every 1/32 turn or finer: the chord between copies stays under 0.5 %
+  // of the radius off the true helix
+  const per = Math.max(16, Math.round(sides / 2));
+  const m = Manifold.extrude(cs, h, Math.max(0, Math.ceil(turns * per) - 1), turns * 360);
+  cs.delete();
+  return m;
+}
+/** A solid of revolution round z from a profile of [r, z] points (r >= 0), n segments. */
+function lathe(profile, n) {
+  const { Manifold, CrossSection } = M;
+  const cs = new CrossSection([profile], 'Positive');
+  const m = Manifold.revolve(cs, n);
+  cs.delete();
+  return m;
+}
+/** Keep the part of m inside a round body of radius R from z0 to z1 with 45 deg chamfers c at
+ *  the ends where asked (a bolt's tip, a thread's ends). m is freed. */
+function chamferEnds(m, R, z0, z1, c, n, bottom = true, top = true) {
+  const Rc = R / Math.cos(Math.PI / n) + 0.01;   // the facets' flats clear the crest
+  const prof = [[0, z0], [bottom ? Rc - c : Rc, z0], ...(bottom ? [[Rc, z0 + c]] : []), ...(top ? [[Rc, z1 - c]] : []), [top ? Rc - c : Rc, z1], [0, z1]];
+  const body = lathe(prof, n);
+  const out = m.intersect(body);
+  m.delete(); body.delete();
+  return out;
+}
+/** A hex prism, flats s apart, z = 0 to h: corners on +X and -X, a flat facing +Y and -Y
+ *  (the engine's circle starts at +X). */
+function hexPrism(s, h) {
+  return M.Manifold.cylinder(h, s / Math.sqrt(3), s / Math.sqrt(3), 6);
+}
 
 function primitive(kind, p) {
   const { Manifold, CrossSection } = M;
   const pos = v => { if (!(v > 0)) throw new ToolError(`${kind}: every size must be above zero.`); return v; };
   const sides = s => Math.max(3, Math.round(s || 64));
   switch (kind) {
-    case 'box': return Manifold.cube([pos(p.x), pos(p.y), pos(p.z)], true).translate([0, 0, p.z / 2]);
+    case 'box': {
+      const x = pos(p.x), y = pos(p.y), z = pos(p.z);
+      // a corner radius rounds every edge: the hull of eight balls, one in each corner (a radius
+      // past half the smallest side is that half: the most a box can be rounded)
+      const r = Math.min(p.r || 0, x / 2, y / 2, z / 2);
+      if (!(r > 0)) return Manifold.cube([x, y, z], true).translate([0, 0, z / 2]);
+      const n = Math.max(16, Math.min(96, Math.round(r * 12 / 4) * 4));
+      const balls = [];
+      for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [0, 1]) {
+        balls.push(Manifold.sphere(r, n).translate([sx * (x / 2 - r), sy * (y / 2 - r), sz ? z - r : r]));
+      }
+      const out = Manifold.hull(balls);
+      for (const b of balls) b.delete();
+      return out;
+    }
+    case 'thread': {
+      // a threaded rod; for a hole (marked Hole and grouped into a part) the clearance is added
+      const d = pos(p.d), P = pos(p.pitch), h = pos(p.h), n = sides(p.sides), fit = Math.max(0, p.fit || 0);
+      const m = threadSolid(d, P, h, p.inside ? fit : -fit, n);
+      if (p.inside) return m;
+      const c = Math.min(THREAD_DEPTH * P, h / 3);
+      return chamferEnds(m, d / 2 - fit, 0, h, c, n);
+    }
+    case 'bolt': {
+      // hex head on the plate (prints head down), threaded shank above, its tip chamfered
+      const d = pos(p.d), P = pos(p.pitch), L = pos(p.length), s = pos(p.s), k = pos(p.k), n = sides(p.sides), fit = Math.max(0, p.fit || 0);
+      if (s <= d) throw new ToolError('bolt: the head must be wider across flats than the thread.');
+      const head = hexPrism(s, k);
+      const shank = chamferEnds(threadSolid(d, P, L, -fit, n).translate([0, 0, k]), d / 2 - fit, k, k + L, Math.min(THREAD_DEPTH * P, L / 3), n, false, true);
+      const out = head.add(shank);
+      head.delete(); shank.delete();
+      return out;
+    }
+    case 'nut': {
+      // a hex nut: the thread cut through with its clearance, a 45 deg lead-in on both faces
+      const d = pos(p.d), P = pos(p.pitch), s = pos(p.s), h = pos(p.h), n = sides(p.sides), fit = Math.max(0, p.fit || 0);
+      if (s <= d) throw new ToolError('nut: it must be wider across flats than the thread.');
+      const R = d / 2 + fit, minor = R - THREAD_DEPTH * P;
+      // the cutter runs one pitch past each face so the thread breaks out cleanly
+      const cut = threadSolid(d, P, h + 2 * P, fit, n).translate([0, 0, -P]);
+      const lead = Math.min(R - minor + 0.2, h / 3);
+      const sink = lathe([[0, -0.01], [R + 0.2, -0.01], [R + 0.2 - lead, lead], [0, lead]], n);
+      const sinkTop = sink.mirror([0, 0, 1]).translate([0, 0, h]);
+      const hole = Manifold.union([cut, sink, sinkTop]);
+      cut.delete(); sink.delete(); sinkTop.delete();
+      const body = hexPrism(s, h);
+      const out = body.subtract(hole);
+      body.delete(); hole.delete();
+      return out;
+    }
     case 'cylinder': return Manifold.cylinder(pos(p.h), pos(p.d) / 2, p.d / 2, sides(p.sides));
     case 'cone': {
       if (!(p.d1 >= 0 && p.d2 >= 0) || p.d1 + p.d2 <= 0) throw new ToolError('cone: a diameter must be above zero.');
@@ -210,6 +310,113 @@ export function unionShells(list) {
   return { tris, dropped, bridged };
 }
 
+/**
+ * A solid as triangles for a file, kept closed through the reader's weld. The engine keeps a
+ * point on each side where two pieces only touch, both at one position, and leaves slivers a
+ * hair apart where surfaces cross; a file keeps positions only, so a reader welds both into
+ * pinched edges. Slivers are collapsed first (tidy), then every pair of points the 1e-4 weld
+ * would make one is moved apart by APART, each away from the other's ring of faces. On the Golf
+ * RC body: 993 pinched edges at a 1e-4 weld before, none after, at every weld down to 1e-9.
+ */
+const APART = 0.005;   // mm
+export function toTrisApart(man) {
+  const mesh = tidy(man).getMesh(), np = mesh.numProp, T = mesh.triVerts;
+  const P = Float64Array.from(mesh.vertProperties), nv = P.length / np, C = 2 * TIDY;
+  for (const sh of [0, 0.5, 0.25]) {   // passes on shifted cells catch pairs the first cells split
+    const cells = new Map();
+    for (let i = 0; i < nv; i++) {
+      const k = `${Math.round(P[i * np] / C + sh)},${Math.round(P[i * np + 1] / C + sh)},${Math.round(P[i * np + 2] / C + sh)}`;
+      const g = cells.get(k);
+      if (g) g.push(i); else cells.set(k, [i]);
+    }
+    const twin = new Uint8Array(nv);
+    for (const g of cells.values()) if (g.length > 1) for (const i of g) twin[i] = 1;
+    const ring = new Float64Array(nv * 3), cnt = new Uint32Array(nv);
+    for (let t = 0; t < T.length; t += 3) for (let c = 0; c < 3; c++) {
+      const v = T[t + c];
+      if (!twin[v]) continue;
+      for (const o of [T[t + (c + 1) % 3], T[t + (c + 2) % 3]]) { for (let q = 0; q < 3; q++) ring[v * 3 + q] += P[o * np + q]; cnt[v]++; }
+    }
+    const moves = [];
+    for (const g of cells.values()) {
+      if (g.length < 2) continue;
+      const mid = [0, 0, 0];
+      let k = 0;
+      for (const v of g) if (cnt[v]) { for (let q = 0; q < 3; q++) mid[q] += ring[v * 3 + q] / cnt[v]; k++; }
+      if (!k) continue;
+      for (const v of g) {
+        if (!cnt[v]) continue;
+        const d = [0, 1, 2].map(q => ring[v * 3 + q] / cnt[v] - mid[q] / k), l = Math.hypot(...d);
+        if (l > 0) moves.push(v, ...d.map(x => (x / l) * APART / 2));
+      }
+    }
+    for (let i = 0; i < moves.length; i += 4) for (let q = 0; q < 3; q++) P[moves[i] * np + q] += moves[i + 1 + q];
+  }
+  const out = new Float32Array(T.length * 3);
+  for (let i = 0; i < T.length; i++) for (let q = 0; q < 3; q++) out[i * 3 + q] = P[T[i] * np + q];
+  return out;
+}
+
+/**
+ * A skin kept as drawn, given a thickness: each patch (faces joined across edges two faces
+ * share) becomes a slab, its own triangles on top, the same pushed in by T along the point
+ * normals underneath, walls round its open edges. The skin must face out. Returns the slabs
+ * joined, and how many patches would not close (a patch that turns on itself).
+ */
+export function skinSlabs(tris, T) {
+  const { pos, idx, nv } = weld(tris);
+  const nf = idx.length / 3;
+  const em = new Map();
+  for (let i = 0; i < idx.length; i++) {
+    const a = idx[i], b = idx[i - i % 3 + (i % 3 + 1) % 3], k = a < b ? a * nv + b : b * nv + a;
+    const l = em.get(k); if (l) l.push(i); else em.set(k, [i]);
+  }
+  const par = new Int32Array(nf).map((_, i) => i);
+  const find = x => { while (par[x] !== x) x = par[x] = par[par[x]]; return x; };
+  for (const l of em.values()) if (l.length === 2) { const a = find((l[0] / 3) | 0), b = find((l[1] / 3) | 0); if (a !== b) par[a] = b; }
+  const groups = new Map();
+  for (let f = 0; f < nf; f++) { const r = find(f); const g = groups.get(r); if (g) g.push(f); else groups.set(r, [f]); }
+  const slabs = [];
+  let failed = 0;
+  for (const fs of groups.values()) {
+    const map = new Map(), V = [], F = [];
+    const vid = v => { let i = map.get(v); if (i === undefined) { i = V.length / 3; map.set(v, i); V.push(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]); } return i; };
+    for (const f of fs) F.push(vid(idx[f * 3]), vid(idx[f * 3 + 1]), vid(idx[f * 3 + 2]));
+    const m = V.length / 3, N = new Float64Array(m * 3);
+    // angle-weighted point normals: a fan of thin triangles does not outvote one wide one
+    for (let t = 0; t < F.length; t += 3) for (let c = 0; c < 3; c++) {
+      const a = F[t + c] * 3, b = F[t + (c + 1) % 3] * 3, d = F[t + (c + 2) % 3] * 3;
+      const u = [V[b] - V[a], V[b + 1] - V[a + 1], V[b + 2] - V[a + 2]], w = [V[d] - V[a], V[d + 1] - V[a + 1], V[d + 2] - V[a + 2]];
+      const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]], ln = Math.hypot(...n);
+      if (!(ln > 0)) continue;
+      const ang = Math.acos(Math.max(-1, Math.min(1, (u[0] * w[0] + u[1] * w[1] + u[2] * w[2]) / (Math.hypot(...u) * Math.hypot(...w)))));
+      for (let q = 0; q < 3; q++) N[a + q] += (n[q] / ln) * ang;
+    }
+    const all = V.slice();
+    for (let i = 0; i < m; i++) {
+      const l = Math.hypot(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]) || 1;
+      for (let q = 0; q < 3; q++) all.push(V[i * 3 + q] - (N[i * 3 + q] / l) * T);
+    }
+    const tri = F.slice();
+    for (let t = 0; t < F.length; t += 3) tri.push(F[t] + m, F[t + 2] + m, F[t + 1] + m);
+    const uses = new Map();
+    for (let t = 0; t < F.length; t += 3) for (let c = 0; c < 3; c++) {
+      const a = F[t + c], b = F[t + (c + 1) % 3], k = a < b ? a * m + b : b * m + a;
+      uses.set(k, (uses.get(k) || 0) + 1);
+    }
+    for (let t = 0; t < F.length; t += 3) for (let c = 0; c < 3; c++) {
+      const a = F[t + c], b = F[t + (c + 1) % 3], k = a < b ? a * m + b : b * m + a;
+      if (uses.get(k) === 1) tri.push(b, a, a + m, b, a + m, b + m);
+    }
+    try {
+      slabs.push(M.Manifold.ofMesh(new M.Mesh({ numProp: 3, vertProperties: Float32Array.from(all), triVerts: Uint32Array.from(tri) })));
+    } catch { failed++; }
+  }
+  const man = slabs.length ? M.Manifold.union(slabs) : null;
+  for (const s of slabs) s.delete();
+  return { man, patches: groups.size, failed };
+}
+
 export function toTris(man) {
   const mesh = man.getMesh();
   const t = mesh.triVerts, v = mesh.vertProperties, n = mesh.numProp;
@@ -238,7 +445,9 @@ export async function local(part, ctx) {
   if (hit) { cache.delete(key); cache.set(key, hit); return hit; }
   const note = t => ctx.notes?.push(t);
   let shape, skip = 0;
-  if (part.kind === 'group') {
+  if (part.kind === 'group' && part.mode === 'fit') {
+    shape = await fitShape(part, ctx);
+  } else if (part.kind === 'group') {
     const solids = [], holes = [], owned = [], soups = [];
     let soupHole = false;
     for (const c of part.children) {
@@ -250,7 +459,7 @@ export async function local(part, ctx) {
       }
       if (base.soup) { soups.push({ tris: placeSoup(base.soup, c.xform), hole: !!c.hole, name: c.name }); if (c.hole) soupHole = true; }
     }
-    const cutting = holes.length || soupHole || part.mode === 'intersect';
+    const cutting = holes.length || soupHole || part.mode === 'intersect' || part.mode === 'hull';
     if (cutting && soups.length) {
       // cutting needs solids: close each open piece for this group
       for (const s of soups) {
@@ -263,12 +472,29 @@ export async function local(part, ctx) {
     let man = null;
     if (!solids.length && holes.length) man = M.Manifold.union(holes);   // a group of holes is one hole
     else if (solids.length) {
-      const s = part.mode === 'intersect' ? M.Manifold.intersection(solids) : M.Manifold.union(solids);
+      // hull: the tightest convex solid round them all (a hull of holes is still cut out after)
+      const s = part.mode === 'intersect' ? M.Manifold.intersection(solids) : part.mode === 'hull' ? M.Manifold.hull(solids) : M.Manifold.union(solids);
       if (holes.length) { const h = M.Manifold.union(holes); man = s.subtract(h); s.delete(); h.delete(); } else man = s;
     }
     for (const m of owned) m.delete();
     if (man) { const t = tidy(man); if (t !== man) { man.delete(); man = t; } }
     shape = { man, soup: soups.length ? concat(soups.map(s => s.tris)) : null };
+  } else if (part.kind === 'array') {
+    // copies of one part: children[0] where it sits in the array's frame, then each copy moved
+    // by arrayPlaces (a line, a grid or a ring), all joined
+    const c = part.children?.[0];
+    if (!c) throw new ToolError('An array needs a part to copy.');
+    const base = await local(c, ctx);
+    const places = arrayPlaces(part.params);
+    const mans = [], soups = [];
+    for (const m4 of places) {
+      const full = m4.clone().multiply(matrix(c.xform)), arr = Array.from(full.elements);
+      if (base.man) mans.push(base.man.transform(arr));
+      if (base.soup) soups.push(placeMatrix(base.soup, full));
+    }
+    let man = null;
+    if (mans.length) { const u = M.Manifold.union(mans); for (const m of mans) m.delete(); man = tidy(u); if (man !== u) u.delete(); }
+    shape = { man, soup: soups.length ? concat(soups) : null };
   } else if (part.kind === 'mesh') {
     let tris = ctx.blobs.get(part.blob);
     if (!tris) throw new ToolError(`The mesh for ${part.name || 'a part'} is missing from the project.`);
@@ -281,6 +507,10 @@ export async function local(part, ctx) {
       skip = 1;
     }
     shape = asShape(tris);
+  } else if (part.kind === 'connect') {
+    // built by its plugin (src/tools/connect) from the faces it was made between
+    if (!ctx.tools?.connect?.build) throw new ToolError('The Connect tool is missing from this build.');
+    shape = asShape(ctx.tools.connect.build(part.params));
   } else shape = { man: primitive(part.kind, part.params), soup: null };
   // steps work on the part at its real size: scale it, run the steps, then take the scale back
   // off, since the part's xform puts it on again (a 10 mm fillet on a part stretched 3x stays
@@ -302,7 +532,8 @@ export async function local(part, ctx) {
     }
     tris = shapeTris(shape);
     // picked edges travel as plan segments; several picked faces as a list, each found again here
-    const sel = op.sel?.segs ? op.sel : op.sel?.faces ? op.sel.faces.map(s => resolveFace(tris, s)) : resolveFace(tris, op.sel);
+    // (a face's kind, where the tool has kinds, rides on its triangle list as .tag)
+    const sel = op.sel?.segs ? op.sel : op.sel?.faces ? op.sel.faces.map(s => Object.assign(resolveFace(tris, s), s.tag ? { tag: s.tag } : {})) : resolveFace(tris, op.sel);
     const out = await tool.run(tris, op.params, { selection: sel, progress: ctx.progress || (() => {}), kernel: toolKernel() });
     if (out.notes) for (const t of out.notes) note(t);
     freeShape(shape);
@@ -311,6 +542,57 @@ export async function local(part, ctx) {
   if (scaled) shape = scaleShape(shape, k.map(v => 1 / v));
   remember(key, shape);
   return shape;
+}
+
+/** The triangles of a face region (indices into tris) as a list of their own. */
+function pickTris(tris, faces) {
+  const out = new Float32Array(faces.length * 9);
+  faces.forEach((f, i) => out.set(tris.subarray(f * 9, f * 9 + 9), i * 9));
+  return out;
+}
+
+/** A fit group: children[0] is the part being fitted into, the rest are cut back to the faces
+ *  picked on it (params.inside, kept in its own frame so resizing it keeps them) and welded to
+ *  it. The cut is the Fit tool's; this only builds the pieces and places them in one frame. */
+async function fitShape(part, ctx) {
+  if (!ctx.tools?.fit?.fit) throw new ToolError('The Fit tool is missing from this build.');
+  const kids = part.children || [];
+  if (kids.length < 2) throw new ToolError('Fit needs the part being fitted into and at least one part to fit.');
+  const [host, ...rest] = kids;
+  const owned = [];
+  const solid = async c => {
+    const base = await local(c, ctx);
+    if (base.man) return base.man;
+    if (base.soup) { const m = closeSoup(base.soup, c.name, ctx); owned.push(m); return m; }
+    return null;
+  };
+  const hman = await solid(host);
+  if (!hman) throw new ToolError(`${host.name || 'The part being fitted into'} has nothing solid to fit into.`);
+  // the picked faces found again on the host's own mesh, then moved into the group's frame
+  const htris = toTris(hman);
+  const regions = (part.params?.inside || []).map(s => {
+    let faces;
+    try { faces = resolveFace(htris, s); }
+    catch { throw new ToolError(`Fit: the surface picked on ${host.name || 'the other part'} is gone. Ungroup it (Ctrl+Shift+G) and fit again.`); }
+    return placeSoup(pickTris(htris, faces), host.xform);
+  });
+  const H = place(hman, host.xform);
+  if (H !== hman) owned.push(H);
+  const inserts = [];
+  for (const c of rest) {
+    const m = await solid(c);
+    if (!m) continue;
+    const pm = place(m, c.xform);
+    if (pm !== m) owned.push(pm);
+    inserts.push({ man: pm, name: c.name || 'a part', hole: !!c.hole });
+  }
+  const out = ctx.tools.fit.fit({ M, toTris }, { man: H, name: host.name || 'the other part' }, inserts, regions,
+    { contact: part.params?.contact ?? 0 });
+  for (const t of out.notes) ctx.notes?.push(t);
+  const done = tidy(out.man);
+  if (done !== out.man) out.man.delete();
+  for (const m of owned) m.delete();
+  return { man: done, soup: null };
 }
 
 /** Put a shape the page already holds back in the cache (a fresh modeller after a restart). */
@@ -369,8 +651,17 @@ function closeSoup(tris, name, ctx) {
 /** Soup in a part's own frame to its parent's frame; a mirror turns faces back out. */
 function placeSoup(tris, xform) {
   if (isIdentity(xform)) return tris;
-  const t = tris.slice(), m4 = matrix(xform), v = new Vector3();
-  for (let i = 0; i < t.length; i += 3) { v.set(t[i], t[i + 1], t[i + 2]).applyMatrix4(m4); t[i] = v.x; t[i + 1] = v.y; t[i + 2] = v.z; }
+  return placeMatrix(tris, matrix(xform));
+}
+/** Soup moved by a matrix, as a new array; a mirror turns faces back out. */
+function placeMatrix(tris, m4) {
+  const t = tris.slice(), e = m4.elements;
+  for (let i = 0; i < t.length; i += 3) {
+    const x = t[i], y = t[i + 1], z = t[i + 2];
+    t[i] = e[0] * x + e[4] * y + e[8] * z + e[12];
+    t[i + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+    t[i + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+  }
   if (m4.determinant() < 0) flipAll(t);
   return t;
 }
@@ -379,7 +670,11 @@ function placeSoup(tris, xform) {
  *  region round the triangle nearest the point. Survives size changes that keep the face. */
 export function resolveFace(tris, sel) {
   if (!sel) return [];
-  const { normal: n, d, point } = sel;
+  const { d, point } = sel;
+  // the stored normal may have been rounded on its way through a file, and a normal a hair
+  // short of unit length matches nothing: make it a unit vector again before comparing
+  const ln = Math.hypot(...sel.normal) || 1;
+  const n = ln === 1 ? sel.normal : sel.normal.map(v => v / ln);
   const n3 = tris.length / 9;
   const on = new Uint8Array(n3);
   let seed = -1, best = Infinity;
@@ -400,8 +695,10 @@ export function resolveFace(tris, sel) {
     if (dd < best) { best = dd; seed = f; }
   }
   if (seed < 0) throw new ToolError('The face a step was picked on is gone. Edit that step and pick the face again.');
-  // flood over shared vertices among the coplanar triangles
   const { idx } = weld(tris);
+  // a smooth pick (round walls): the clicked facet is the seed, the flood follows the curve
+  if (sel.smooth) return smoothRegion(tris, seed, idx);
+  // flood over shared vertices among the coplanar triangles
   const byVert = new Map();
   for (let f = 0; f < n3; f++) if (on[f]) for (let k = 0; k < 3; k++) { const v = idx[f * 3 + k]; (byVert.get(v) || byVert.set(v, []).get(v)).push(f); }
   const seen = new Set([seed]), stack = [seed], out = [];

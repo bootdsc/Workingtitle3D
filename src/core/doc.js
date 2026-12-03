@@ -10,11 +10,35 @@ const clone = o => JSON.parse(JSON.stringify(o));
 export function shapeKey(p) {
   // steps run at the part's real size (kernel local), so with steps its scale is part of the shape
   const ops = p.ops?.length ? JSON.stringify(p.ops) + JSON.stringify((p.xform?.scale || [1, 1, 1]).map(Math.abs)) : '[]';
-  if (p.kind === 'group') {
-    return 'g' + (p.mode || '') + '[' + p.children.map(c => (c.hole ? 'h' : 's') + JSON.stringify(c.xform) + shapeKey(c)).join(',') + ']' + ops;
+  if (p.kind === 'group' || p.kind === 'array') {
+    // a plain group has no params, so its key is as it always was; a fit group's settings and
+    // picked faces decide its shape, so they belong in the key; an array's counts and spacing too
+    return (p.kind === 'array' ? 'a' : 'g') + (p.mode || '') + (p.params ? JSON.stringify(p.params) : '')
+      + '[' + p.children.map(c => (c.hole ? 'h' : 's') + JSON.stringify(c.xform) + shapeKey(c)).join(',') + ']' + ops;
   }
   return p.kind + JSON.stringify(p.params || {}) + (p.blob || '') + ops;
 }
+
+/** Where each copy of an array goes, in the array's own frame, as matrices; the first is the
+ *  part where it sits. Line: n copies, each (dx, dy, dz) on from the last. Grid: nx by ny, dx and
+ *  dy apart. Ring: n copies turned about an upright axis through (cx, cy), spread evenly round a
+ *  full turn, or over `angle` degrees with the last copy at the end of it. */
+export function arrayPlaces(a) {
+  const out = [];
+  const whole = v => Math.max(1, Math.round(v || 1));
+  if (a.mode === 'grid') {
+    for (let j = 0; j < whole(a.ny); j++) for (let i = 0; i < whole(a.nx); i++) out.push(new Matrix4().makeTranslation(i * (a.dx || 0), j * (a.dy || 0), 0));
+  } else if (a.mode === 'ring') {
+    const n = whole(a.n), A = a.angle ?? 360;
+    const step = Math.abs(Math.abs(A) - 360) < 1e-9 || n < 2 ? A / n : A / (n - 1);
+    const c = new Matrix4().makeTranslation(a.cx || 0, a.cy || 0, 0), ci = new Matrix4().makeTranslation(-(a.cx || 0), -(a.cy || 0), 0);
+    for (let i = 0; i < n; i++) out.push(c.clone().multiply(new Matrix4().makeRotationZ(i * step * Math.PI / 180)).multiply(ci));
+  } else {
+    for (let i = 0; i < whole(a.n); i++) out.push(new Matrix4().makeTranslation(i * (a.dx || 0), i * (a.dy || 0), i * (a.dz || 0)));
+  }
+  return out;
+}
+export const arrayCount = a => a.mode === 'grid' ? Math.max(1, Math.round(a.nx || 1)) * Math.max(1, Math.round(a.ny || 1)) : Math.max(1, Math.round(a.n || 1));
 /** What makes a part's form: its shape, turn, scale and solid or hole. Not where it sits,
  *  its name, color, or whether it is hidden or locked. A part's history is its forms. */
 export function formKey(p) {
@@ -208,23 +232,70 @@ export class Doc {
     this.commit(label, parts => { for (const p of parts) if (set.has(p.id)) fn(p); });
   }
 
+  /** Change one part anywhere in the tree, a group's child included. The step is recorded
+   *  against the top-level part it sits in, so undo and a part's history work as ever. */
+  updateChild(id, label, fn) {
+    const walk = list => {
+      for (const p of list) {
+        if (p.id === id) { fn(p); return true; }
+        if (p.children && walk(p.children)) return true;
+      }
+      return false;
+    };
+    this.commit(label, parts => walk(parts));
+  }
+
+  /** A fit group: the host first, then the parts cut back to the faces picked on it. */
+  fit(hostId, insertIds, params) {
+    const ids = [hostId, ...insertIds];
+    if (ids.length < 2) return null;
+    const id = this.newId();
+    const what = insertIds.length > 1 ? `${insertIds.length} parts` : this.top(insertIds[0])?.name || 'a part';
+    this.commit(`Fit ${what} into ${this.top(hostId)?.name || 'a part'}`, parts => {
+      const set = new Set(ids);
+      const by = new Map(parts.filter(p => set.has(p.id)).map(p => [p.id, p]));
+      const kids = ids.map(x => by.get(x)).filter(Boolean);   // the host is children[0]
+      const at = parts.findIndex(p => set.has(p.id));
+      for (let i = parts.length - 1; i >= 0; i--) if (set.has(parts[i].id)) parts.splice(i, 1);
+      parts.splice(at, 0, { id, name: this.nameFor('fit'), kind: 'group', mode: 'fit', params: clone(params),
+        xform: IDENT(), hole: !!kids[0]?.hole, ops: [], children: kids });
+    });
+    return id;
+  }
+
+  /** One part repeated: an array part holding it, with the counts and spacing in params. */
+  array(partId, params) {
+    const id = this.newId();
+    const src = this.top(partId);
+    if (!src) return null;
+    this.commit(`Array of ${src.name}`, parts => {
+      const i = parts.findIndex(p => p.id === partId);
+      const kid = parts[i];
+      parts.splice(i, 1, { id, name: this.nameFor('array'), kind: 'array', params: clone(params), xform: IDENT(),
+        hole: !!kid.hole, ...(kid.color ? { color: kid.color } : {}), ops: [], children: [kid] });
+    });
+    return id;
+  }
+
   group(ids, mode = '') {
     if (ids.length < 2) return null;
     const id = this.newId();
-    this.commit(`${mode === 'intersect' ? 'Intersect' : 'Group'} ${ids.length} parts`, parts => {
+    this.commit(`${mode === 'intersect' ? 'Intersect' : mode === 'hull' ? 'Hull of' : 'Group'} ${ids.length} parts`, parts => {
       const set = new Set(ids);
       const kids = parts.filter(p => set.has(p.id));
       const at = parts.findIndex(p => set.has(p.id));
       for (let i = parts.length - 1; i >= 0; i--) if (set.has(parts[i].id)) parts.splice(i, 1);
       const allHoles = kids.every(k => k.hole);
-      parts.splice(at, 0, { id, name: this.nameFor('group'), kind: 'group', mode, xform: IDENT(), hole: allHoles, ops: [], children: kids });
+      // named for what it does: Group 1, Intersect 1, Hull 1
+      parts.splice(at, 0, { id, name: this.nameFor(mode === 'intersect' || mode === 'hull' ? mode : 'group'), kind: 'group', mode, xform: IDENT(), hole: allHoles, ops: [], children: kids });
     });
     return id;
   }
 
   ungroup(id) {
     const g = this.top(id);
-    if (!g || g.kind !== 'group') return [];
+    if (!g || (g.kind !== 'group' && g.kind !== 'array')) return [];
+    if (g.kind === 'array') return this.explode(id);
     const ids = g.children.map(c => c.id);
     this.commit(`Ungroup ${g.name}`, parts => {
       const i = parts.findIndex(p => p.id === id);
@@ -232,6 +303,27 @@ export class Doc {
       const gm = matrix(grp.xform);
       const kids = grp.children.map(c => ({ ...c, xform: xformOf(gm.clone().multiply(matrix(c.xform))) }));
       parts.splice(i, 1, ...kids);
+    });
+    return ids;
+  }
+
+  /** An array back to loose parts: the first copy keeps the part's id, the rest are new. */
+  explode(id) {
+    const a = this.top(id);
+    if (!a || a.kind !== 'array') return [];
+    const kid = a.children[0], ids = [];
+    const reid = p => ({ ...p, id: this.newId(), children: p.children?.map(reid) });
+    this.commit(`Ungroup ${a.name}`, parts => {
+      const i = parts.findIndex(p => p.id === id);
+      const am = matrix(parts[i].xform);
+      const copies = arrayPlaces(a.params).map((m4, k) => {
+        const c = k ? reid(clone(kid)) : clone(kid);
+        if (k) c.name = `${kid.name} ${k + 1}`;
+        c.xform = xformOf(am.clone().multiply(m4).multiply(matrix(kid.xform)));
+        ids.push(c.id);
+        return c;
+      });
+      parts.splice(i, 1, ...copies);
     });
     return ids;
   }
