@@ -10,14 +10,14 @@ import { KIND_LABELS, SHAPE_TIPS, FACET_KEYS, ZERO_OK, THREAD_KINDS, METRIC, met
 import { arrayCount } from '../doc.js';
 import { num } from './appearance.js';
 import { bed, path3dOn } from './commands.js';
-import { alignLit, doc, sel } from './docsync.js';
+import { alignLit, doc, redo, rewound, sel, undo } from './docsync.js';
 import { exportDialog } from './files.js';
 import { editFrame } from './frame3d.js';
-import { boundsOf, onLattice, rotated, snapped, worldBox } from './geom.js';
+import { boundsOf, onLattice, rotated, scaled, snapped, worldBox } from './geom.js';
 import { handleResult, multiSize, showHandles } from './handles.js';
-import { ALIGN_WORDS, alignSel, arraySel, deleteSel, editable, groupSel, mirrorCopySel, startFaceSnap, startLayFlat, ungroupSel } from './parts.js';
+import { ALIGN_WORDS, alignSel, arraySel, deleteSel, dropToPlate, duplicateSel, editable, groupSel, mirrorCopySel, moveSelTo, rebaseZeroSel, rotateSelBy, startFaceSnap, startLayFlat, toggleLock, ungroupSel } from './parts.js';
 import { pool, sendBlobs } from './pool.js';
-import { colorPicker, curTab, inspector, moveStep, partOpts, shapeOpts, status, stepCard } from './shell.js';
+import { colorPicker, curTab, inspector, moveStep, panelScaleOn, partOpts, shapeOpts, status, stepCard } from './shell.js';
 import { LABELS, UNITS, colorName, holdView, meshes } from './state.js';
 import { sceneStep, startScene, startStep, step } from './steps.js';
 import { pastBanner, ringsButton, selCount, viewer } from './viewtools.js';
@@ -28,7 +28,10 @@ const { h, button, seg, kv, mm, count } = ui;
 // ---- inspector ----------------------------------------------------------------------------
 export let inspectorFor = null;
 // never rebuild under a field being typed in; catch up when focus leaves
-export const catchUp = () => { if (document.activeElement?.tagName !== 'INPUT' || !inspector.contains(document.activeElement)) renderInspector(); };
+export const catchUp = () => {
+  if (past) return;
+  if (document.activeElement?.tagName !== 'INPUT' || !inspector.contains(document.activeElement)) renderInspector();
+};
 // nor under a press in the panel or the color list: pressing a button moves focus (and a typed
 // value is saved on leaving its field), and a rebuild between press and release swapped the
 // button for a copy, so the browser dropped the click and every button needed two. A rebuild
@@ -49,13 +52,109 @@ export let histBlock = null;   // the History block last shown {id, nodes}: kept
  *  title's right end. Each box keeps its full name (read aloud, and found by it) and shows a letter. */
 export const trio = (title, fields, extra) => h('div', { class: 'trio' }, h('div', { class: 'sub' }, h('span', {}, title), ...(extra ? [extra] : [])), h('div', { class: 'trio-row' }, ...fields));
 export const mini = (el, letter) => { el.classList.add('mini'); el.querySelector('label').dataset.s = letter; el.title ||= el.querySelector('label').textContent; return el; };
+/** Ordered workflow tools list for a uniform 2-column grid. */
+const TOOL_ORDER = ['edgeshaper', 'hollower', 'twist', 'revolve', 'simplify', 'repair', 'fit', 'connect', 'generative'];
+function orderedTools() {
+  return [...TOOL_ORDER.map(id => tools.find(t => t.id === id)).filter(Boolean), ...tools.filter(t => !TOOL_ORDER.includes(t.id))];
+}
+
+/** 2x2 fixed Part actions grid: Duplicate | Delete / Drop to plate | Lock. */
+function actionRow(locked = false) {
+  const none = !sel.length;
+  const dup = button('Duplicate', () => duplicateSel(), { small: true, title: 'Duplicate selected parts (Ctrl+D)' });
+  const del = button('Delete', () => deleteSel(), { small: true, title: 'Delete selected parts (Delete key; Ctrl+Z brings them back)' });
+  const drp = button('Drop to plate', () => dropToPlate(), { small: true, title: 'Drop selected parts onto Z = 0 (D)' });
+  const lck = button('Lock', () => toggleLock(), { small: true, title: 'Lock or unlock selected parts (Ctrl+L)' });
+  lck.setAttribute('aria-pressed', String(!none && locked));
+  lck.classList.toggle('go', !none && locked);
+  if (none) for (const x of [dup, del, drp, lck]) ui.off(x, WHY_NONE, status);
+  return h('div', { class: 'row actrow grid2' }, dup, del, drp, lck);
+}
+
+/** 3-column fixed Rotation actions row: Rotation (rings) | Lay flat | Zero point. */
+function rotActionsRow(multi = false, none = false) {
+  const rb = ringsButton();
+  const lf = button('Lay flat', () => startLayFlat(), { small: true, title: 'Click a face of this part and it turns that face down onto the plate (N steps through its flat faces, largest first)' });
+  const zp = button('Zero pt', () => rebaseZeroSel(), { small: true, title: 'Rebase zero point: bake rotation and scale into the part so Rotation resets to 0, 0, 0 and Scale to 100%, grounded on Z = 0' });
+  if (none) { ui.off(lf, WHY_NONE, status); ui.off(zp, WHY_NONE, status); }
+  else if (multi) ui.off(lf, 'Lay flat works on one part at a time.', status);
+  return h('div', { class: 'row grid3' }, rb, lf, zp);
+}
+
+/** 3-column fixed Copies row: Array | Mirror copy | Snap faces. */
+function copiesRow(multi = false, none = false) {
+  const ar = button('Array', () => arraySel(), { small: true, title: 'Copies in a line, a grid or a ring, kept as one part whose counts and spacing stay editable (Ctrl+Shift+A)' });
+  const mc = button('Mirror', () => mirrorCopySel(0), { small: true, title: 'Mirror copy: a mirrored copy beside it on the right (Edit > Mirror copy has front, back and above)' });
+  const sf = button('Snap', () => startFaceSnap(), { small: true, title: 'Snap faces: click a face to snap to, then a face on another part so it turns and moves onto the first face' });
+  if (none) { ui.off(ar, WHY_NONE, status); ui.off(mc, WHY_NONE, status); }
+  else if (multi) ui.off(ar, 'Select one part to repeat (group several into one first).', status);
+  return h('div', { class: 'row grid3' }, ar, mc, sf);
+}
+
+/** Fixed Align grid (always shown in the exact same squares; greyed when fewer than 2 parts selected). */
+function alignRows(multi = false) {
+  return ['X', 'Y', 'Z'].map((a, i) => h('div', { class: 'row align grid-align' },
+    h('span', { class: 'axis' }, a),
+    ...ALIGN_WORDS[i].map((l, j) => {
+      const b = button(l, () => alignSel(i, j / 2), { small: true, title: `Line the parts up on their ${l.toLowerCase()} ${l === 'Middle' ? 'in ' + a : 'sides'}` });
+      if (!multi) ui.off(b, sel.length ? 'Select two or more parts to align.' : WHY_NONE, status);
+      else if (alignLit) b.classList.add('go');
+      return b;
+    })));
+}
+
+/** Undo | Redo buttons row (always fixed, greyed only when nothing to undo/redo). */
+function undoRedoRow() {
+  const u = button('Undo', () => undo(), { small: true, title: 'Undo (Ctrl+Z; with parts selected, steps back only them)' });
+  const r = button('Redo', () => redo(), { small: true, title: 'Redo (Ctrl+Shift+Z or Ctrl+Y)' });
+  if (!doc.at) ui.off(u, 'Nothing to undo.', status);
+  if (doc.at >= doc.history.length && !rewound.length) ui.off(r, 'Nothing to redo.', status);
+  return h('div', { class: 'row grid2' }, u, r);
+}
+
+/** Build the History section nodes (keeps the first .slider and its immediate .note for tests). */
+function historyNodes(p, live) {
+  // history: check for cyclic rollback marker
+  const hist = live ? null : (p ? doc.formHistory(p.id) : null);
+  if (live && p && histBlock?.id === p.id) return histBlock.nodes;
+  if (p && hist && hist.length > 1) {
+    const n = hist.length, key = formKey(p);
+    let cur = n;
+    // prefer the exact recorded target step after a cyclic rollback (e.g. A -> B -> A)
+    let matched = false;
+    for (let i = doc.at - 1; i >= 0; i--) {
+      const c = doc.history[i];
+      if (!c.touched.includes(p.id)) continue;
+      if (c.kind === 'rollback' && typeof c.formStep === 'number' && c.formStep >= 1 && c.formStep <= n && hist[c.formStep - 1].key === key) {
+        cur = c.formStep;
+        matched = true;
+      }
+      break;
+    }
+    if (!matched) for (let i = n - 1; i >= 0; i--) if (hist[i].key === key) { cur = i + 1; break; }
+    const at = past?.id === p.id ? past.k : cur;
+    const label = h('div', { class: 'note' });
+    pastUi = { label, n, hist, cur, id: p.id };
+    const nodes = [h('div', { class: 'sub' }, 'History'),
+      ui.slider(`Step (of ${n})`, at, '', { min: 1, max: n, step: 1 }, k => scrubTo(k), k => setPast(k)),
+      label];
+    histBlock = { id: p.id, nodes };
+    pastLabel(at);
+    return nodes;
+  }
+  pastUi = null; histBlock = null;
+  const s = ui.slider('Step (of 1)', 1, '', { min: 1, max: 1, step: 1 }, () => {}, () => {});
+  for (const x of s.querySelectorAll('input')) x.disabled = true;
+  s.classList.add('off');
+  return [h('div', { class: 'sub' }, 'History'), ui.tip(s, 'Each change to this part\'s shape, size, steps or turn adds a step here; drag back to see and restore an earlier form.'),
+    h('div', { class: 'note' }, p ? 'No earlier forms yet.' : 'Nothing selected: click a part.')];
+}
+
 export function renderInspector(live = null) {
   if (pressing && !live) { owed = true; return; }
   showHandles();
   selCount.textContent = `${sel.length} parts selected`;
   selCount.style.display = sel.length > 1 ? '' : 'none';
-  // a scene tool picks faces on any parts, so it may run with nothing selected: its card still
-  // needs somewhere to sit, and it is all the panel shows until something is selected
   shapeOpts.style.display = curTab !== 'shapes' ? 'none' : '';
   partOpts.style.display = curTab !== 'parts' ? 'none' : '';
   inspector.style.display = '';
@@ -65,44 +164,76 @@ export function renderInspector(live = null) {
     inspector.replaceChildren(stepCard);
     return;
   }
-  // nothing selected: the same sections as for one part, empty and greyed, so nothing pops in
-  // and out as parts are picked and let go
+  // nothing selected: exact same sections and grid squares, empty and greyed
   if (!sel.length) { if (inspectorFor !== '') { inspectorFor = ''; inspector.replaceChildren(...idleBody()); } return; }
   const key = sel.join();
   if (!live && inspectorFor === key && inspector.contains(document.activeElement) && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)) return;
   inspectorFor = key;
   inspector.style.display = '';
+
+  // ---- Multi-part selection: identical section order and grid squares ----
   if (sel.length > 1) {
     const first = doc.top(sel[0]);
     const holes = sel.map(id => !!doc.top(id)?.hole);
+    const allLocked = sel.every(id => !!doc.top(id)?.locked);
+    const b = viewer.bounds(sel);
+    const sz = b ? b.getSize(new Vector3()).toArray() : [0, 0, 0];
+    const mid = b ? [(b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2, b.min.z] : null;
+    const scaleRow = panelScaleOn ? [trio('Scale, %', ['X', 'Y', 'Z'].map((a, i) => mini(ui.numfield(a, 100, '', v => {
+      if (!(v > 0)) return;
+      const ids = editable();
+      if (!ids.length) return;
+      const f = v / 100;
+      doc.update(ids, `Scale ${ids.length} parts`, q => {
+        const s0 = q.xform.scale;
+        const ns = keepProp ? s0.map(x => +(x * f).toFixed(6)) : s0.map((x, j) => (j === i ? +(x * f).toFixed(6) : x));
+        q.xform = scaled(q, ns);
+      });
+    }, { min: 0.0001, step: 10, lazy: true, digits: 4 }), a)))] : [];
+
     inspector.replaceChildren(
-      // Solid / Hole for them all (lit on neither while they differ)
+      // Section 1: Appearance & Combine
       seg([['solid', 'Solid'], ['hole', 'Hole']], holes.every(x => x) ? 'hole' : holes.every(x => !x) ? 'solid' : null, v => {
         const ids = editable();
         if (ids.length) doc.update(ids, `${ids.length} parts to ${v}`, q => { q.hole = v === 'hole'; });
       }),
-      // Color and Hide other parts on one row, as for one part
       h('div', { class: 'pairrow' }, colorPicker(sel.every(id => doc.top(id)?.color === first?.color) ? first?.color : '', hex => {
         const ids = editable();
         if (ids.length) doc.update(ids, `Color ${ids.length} parts: ${colorName(hex)}`, q => { if (hex) q.color = hex; else delete q.color; q.hole = false; });
       }), ui.tip(ui.check('Hide other parts', pastHideOthers, v => { pastHideOthers = v; viewer.solo(v ? [...sel] : null); }), 'Show only these parts in the view while they are selected')),
       h('div', { class: 'sub' }, 'Combine'), groupRow(),
-      // the box around them all: typed sizes stretch them as the handles do; the rings turn them together
-      ...(() => {
-        // while their meshes build the sizes are not known yet: the same rows, empty, so nothing below moves
-        const b = viewer.bounds(sel);
-        const sz = b ? b.getSize(new Vector3()).toArray() : [0, 0, 0];
-        return [trio('Size, mm', ['Width', 'Depth', 'Height'].map((label, i) => mini(ui.numfield(label, b ? +sz[i].toFixed(4) : '', '', v => { if (v > 0) multiSize(i, v, keepProp); },
-          { min: 0.0001, step: moveStep, lazy: true, digits: 4 }), 'WDH'[i]))), keepBox(), h('div', { class: 'row' }, ringsButton())];
-      })(),
-      h('div', { class: 'sub' }, 'Align'),
-      ...['X', 'Y', 'Z'].map((a, i) => h('div', { class: 'row align' }, h('span', { class: 'axis' }, a),
-        ...ALIGN_WORDS[i].map((l, j) => { const b = button(l, () => alignSel(i, j / 2), { small: true, title: `Line the parts up on their ${l.toLowerCase()} ${l === 'Middle' ? 'in ' + a : 'sides'}` }); if (alignLit) b.classList.add('go'); return b; }))),
-      button('Snap faces...', () => startFaceSnap(), { small: true, title: 'Click a face to snap to, then a face on another part: that part turns and moves onto the first face' }),
-      h('div', { class: 'row' }, button('Delete', () => deleteSel(), { title: 'Delete the selected parts (Delete key; Ctrl+Z brings them back)' })),
+      h('div', { class: 'sub' }, 'Part actions'), actionRow(allLocked),
+      // Section 2: History & Undo
+      ...historyNodes(null, false),
+      undoRedoRow(),
+      // Section 3: Transform (Size, Scale*, Keep proportions, Position, Rotation)
+      trio('Size, mm', ['Width', 'Depth', 'Height'].map((label, i) => mini(ui.numfield(label, b ? +sz[i].toFixed(4) : '', '', v => { if (v > 0) multiSize(i, v, keepProp); },
+        { min: 0.0001, step: moveStep, lazy: true, digits: 4 }), 'WDH'[i]))),
+      ...scaleRow,
+      keepBox(),
+      ui.tip(trio('Position, mm', [['Center X', 0], ['Center Y', 1], ['Bottom Z', 2]].map(([label, i]) => mini(ui.numfield(label, mid ? +mid[i].toFixed(4) : '', '',
+        v => moveSelTo(i, v), { step: moveStep, lazy: true, digits: 3 }), 'XYZ'[i]))),
+        'Shared bounding-box center in X and Y, lowest point in Z (0 is on the plate).'),
+      ui.tip(trio('Rotation, deg', ['X', 'Y', 'Z'].map((a, i) => mini(ui.numfield(a, 0, '',
+        v => rotateSelBy(i, v), { step: 15, lazy: true, digits: 3 }), a))),
+        'Turn the selected parts together by this angle about their shared center.'),
+      rotActionsRow(true, false),
+      // Section 4: Copies & Align
+      h('div', { class: 'sub' }, 'Copies'), copiesRow(true, false),
+      h('div', { class: 'sub' }, 'Align'), ...alignRows(true),
+      // Section 5: Steps & Tools
+      h('div', { class: 'sub' }, 'Steps'),
+      h('div', { class: 'row wrap steps' }, ...orderedTools().map(t => {
+        const btn = button(t.title, () => (t.scene ? startScene(t) : status(`Select one part for ${t.title}.`)), { small: true, title: t.blurb });
+        if (!t.scene) ui.off(btn, 'Select one part to apply this step.', status);
+        return btn;
+      })),
+      ...(sceneStep ? [stepCard] : []),
       selTotals());
     return;
   }
+
+  // ---- Single-part selection ----
   const p = live || doc.top(sel[0]);
   if (!p) return;
   const m = meshes.get(p.id);
@@ -111,43 +242,13 @@ export function renderInspector(live = null) {
   const body = [
     seg([['solid', 'Solid'], ['hole', 'Hole']], p.hole ? 'hole' : 'solid', v => upd(v === 'hole' ? `${p.name} to hole` : `${p.name} to solid`, q => { q.hole = v === 'hole'; })),
   ];
-  // color and Hide other parts share a row (the panel scrolled on a scaled 1080p screen)
   const hideOthers = ui.tip(ui.check('Hide other parts', pastHideOthers, v => { pastHideOthers = v; viewer.solo(v ? p.id : null); if (past) scrubTo(past.k); }), 'Show only this part in the view while it is selected');
-  // Color always shows; picking one on a hole makes it solid in the same step (no extra click)
   body.push(h('div', { class: 'pairrow' }, colorPicker(p.color, hex => upd(`${p.name} color: ${colorName(hex)}${p.hole ? ', solid' : ''}`, q => { if (hex) q.color = hex; else delete q.color; q.hole = false; })), hideOthers));
   body.push(h('div', { class: 'sub' }, 'Combine'), groupRow());
-  // what only this kind of part has (a path's inside, text, a thread's size, a box's corner radius)
-  // goes after the Steps buttons, so the controls every part shares sit at the same place for every part
+  body.push(h('div', { class: 'sub' }, 'Part actions'), actionRow(!!lock));
+  body.push(...historyNodes(p, live));
+  body.push(undoRedoRow());
   const own = [];
-  // history of this part: each form it has had (shape, sizes, steps, turn, scale), not where
-  // it has been. Dragging shows that form where the part is now; letting go sets it (one undo
-  // step). Later forms stay in the list, so it can be stepped forward again.
-  // during a drag the block is not rebuilt, but the one already shown stays in place, so nothing
-  // below it jumps up and back (it used to drop out for the whole drag)
-  const hist = live ? null : doc.formHistory(p.id);
-  if (live && histBlock?.id === p.id) body.push(...histBlock.nodes);
-  else if (hist && hist.length > 1) {
-    const n = hist.length, key = formKey(p);
-    let cur = n;
-    for (let i = n - 1; i >= 0; i--) if (hist[i].key === key) { cur = i + 1; break; }
-    const at = past?.id === p.id ? past.k : cur;
-    const label = h('div', { class: 'note' });
-    pastUi = { label, n, hist, cur, id: p.id };
-    const nodes = [h('div', { class: 'sub' }, 'History'),
-      ui.slider(`Step (of ${n})`, at, '', { min: 1, max: n, step: 1 }, k => scrubTo(k), k => setPast(k)),
-      label];
-    histBlock = { id: p.id, nodes };
-    body.push(...nodes);
-    pastLabel(at);
-  } else {
-    // one form so far: the block still shows, greyed, so nothing below it moves after the first change
-    pastUi = null; histBlock = null;
-    const s = ui.slider('Step (of 1)', 1, '', { min: 1, max: 1, step: 1 }, () => {}, () => {});
-    for (const x of s.querySelectorAll('input')) x.disabled = true;
-    s.classList.add('off');
-    body.push(h('div', { class: 'sub' }, 'History'), ui.tip(s, 'Each change to this part\'s shape, size, steps or turn adds a step here; drag back to see and restore an earlier form.'),
-      h('div', { class: 'note' }, 'No earlier forms yet.'));
-  }
   // a closed path's inside, the bucket: the line alone, filled, or filled and cut through as a hole
   if (p.kind === 'path' && p.params.closed) {
     const inside = seg([['line', 'Hollow'], ['fill', 'Fill'], ['clear', 'Clear']], p.hole ? 'clear' : p.params.fill === 'fill' ? 'fill' : 'line',
@@ -263,12 +364,13 @@ export function renderInspector(live = null) {
     }));
   }
   body.push(sizeRow,
-    trio('Scale, %', ['X', 'Y', 'Z'].map((a, i) => mini(ui.numfield(a, +(p.xform.scale[i] * 100).toFixed(4), '', v => upd(`Scale ${p.name}`, q => {
+    ...(panelScaleOn ? [trio('Scale, %', ['X', 'Y', 'Z'].map((a, i) => mini(ui.numfield(a, +(p.xform.scale[i] * 100).toFixed(4), '', v => upd(`Scale ${p.name}`, q => {
       if (!(v > 0)) return;
-      const s0 = q.xform.scale, f = v / 100 / s0[i];
-      q.xform.scale = keepProp ? s0.map(x => +(x * f).toFixed(6)) : s0.map((x, j) => (j === i ? v / 100 : x));
-      q.xform = snapped(q, q.xform);
-    }), { min: 0.0001, step: 10, lazy: true, digits: 4 }), a))),
+      const s0 = q.xform.scale, sign = s0[i] < 0 ? -1 : 1, mag0 = Math.abs(s0[i]) || 1;
+      const f = (v / 100) / mag0;
+      const next = keepProp ? s0.map(x => +(x * f).toFixed(6)) : s0.map((x, j) => (j === i ? sign * (v / 100) : x));
+      q.xform = scaled(q, next);
+    }), { min: 0.0001, step: 10, lazy: true, digits: 4 }), a)))] : []),
     keepBox());
   own.push(...rest);
   if (p.kind === 'array') own.push(...arrayBlock(p, upd));
@@ -297,10 +399,11 @@ export function renderInspector(live = null) {
     'X and Y: the middle of the part. Z: its lowest point (0 is on the plate).'));
   body.push(trio('Rotation, deg', ['X', 'Y', 'Z'].map((a, i) => mini(ui.numfield(a, p.xform.rot[i], '',
     v => upd(`Rotate ${p.name}`, q => { const r = [...q.xform.rot]; r[i] = v; q.xform = rotated(q, r); }), { step: 15, lazy: true, digits: 3 }), a))),
-    h('div', { class: 'row' }, ringsButton(), button('Lay flat', () => startLayFlat(), { small: true, title: 'Click a face of this part and it turns that face down onto the plate (N steps through its flat faces, largest first)' })),
+    rotActionsRow(false, false),
     h('div', { class: 'sub' }, 'Copies'),
-    h('div', { class: 'row' }, button('Array', () => arraySel(), { small: true, title: 'Copies in a line, a grid or a ring, kept as one part whose counts and spacing stay editable (Ctrl+Shift+A)' }),
-      button('Mirror copy', () => mirrorCopySel(0), { small: true, title: 'A mirrored copy beside it on the right (Edit > Mirror copy has front, back and above)' })));
+    copiesRow(false, false),
+    h('div', { class: 'sub' }, 'Align'),
+    ...alignRows(false));
   // steps
   body.push(h('div', { class: 'sub' }, 'Steps'));
   (p.ops || []).forEach((op, i) => {
@@ -311,8 +414,8 @@ export function renderInspector(live = null) {
   // an open mesh can only be repaired; Repair itself only fits an imported mesh with no steps yet
   const open = m?.open;
   if (open) body.push(ui.tip(h('div', { class: 'note' }, 'Not closed'), 'It still moves, groups and exports as it is; cutting, hollowing and edge shaping close it for that step. Repair closes it for good.'));
-  // every tool shows; one that does not fit this part is greyed with its reason
-  body.push(h('div', { class: 'row wrap steps' }, ...tools.map(t => {
+  // every tool shows in a uniform 2-column grid; one that does not fit this part is greyed with its reason
+  body.push(h('div', { class: 'row wrap steps' }, ...orderedTools().map(t => {
     const b = button(t.title, () => (t.scene ? startScene(t) : startStep(t, p.id)), { small: true, title: t.blurb });
     if (t.appliesTo && !t.appliesTo(p)) ui.off(b, t.notFor?.(p) || `${t.title} does not work on this part.`, status);
     return b;
@@ -346,24 +449,25 @@ const WHY_NONE = 'Select a part first: click it in the view or in the parts list
 function idleBody() {
   const none = () => {};
   const empty = (title, names, letters) => trio(title, names.map((n, i) => mini(ui.numfield(n, '', '', none, { lazy: true }), letters[i])));
-  const hist = ui.slider('Step (of 1)', 1, '', { min: 1, max: 1, step: 1 }, none, none);
-  hist.classList.add('off');
   const body = [
     seg([['solid', 'Solid'], ['hole', 'Hole']], null, none),
     h('div', { class: 'pairrow' }, colorPicker('', none), ui.check('Hide other parts', false, none)),
     h('div', { class: 'sub' }, 'Combine'), groupRow(),
-    h('div', { class: 'sub' }, 'History'), hist,
-    h('div', { class: 'note idlenote' }, 'Nothing selected: click a part.'),
+    h('div', { class: 'sub' }, 'Part actions'), actionRow(false),
+    ...historyNodes(null, false),
+    undoRedoRow(),
     empty('Size, mm', ['Width', 'Depth', 'Height'], 'WDH'),
-    empty('Scale, %', ['X', 'Y', 'Z'], 'XYZ'),
+    ...(panelScaleOn ? [empty('Scale, %', ['X', 'Y', 'Z'], 'XYZ')] : []),
     keepBox(),
     empty('Position, mm', ['Center X', 'Center Y', 'Bottom Z'], 'XYZ'),
     empty('Rotation, deg', ['X', 'Y', 'Z'], 'XYZ'),
-    h('div', { class: 'row' }, ringsButton(), button('Lay flat', none, { small: true })),
+    rotActionsRow(false, true),
     h('div', { class: 'sub' }, 'Copies'),
-    h('div', { class: 'row' }, button('Array', none, { small: true }), button('Mirror copy', none, { small: true })),
+    copiesRow(false, true),
+    h('div', { class: 'sub' }, 'Align'),
+    ...alignRows(false),
     h('div', { class: 'sub' }, 'Steps'),
-    h('div', { class: 'row wrap steps' }, ...tools.map(t => (t.scene ? button(t.title, () => startScene(t), { small: true, title: t.blurb }) : button(t.title, none, { small: true })))),
+    h('div', { class: 'row wrap steps' }, ...orderedTools().map(t => (t.scene ? button(t.title, () => startScene(t), { small: true, title: t.blurb }) : button(t.title, none, { small: true })))),
     h('div', { class: 'infobox' }, dimsBox(null), h('div', { class: 'row' }, button('Export this part...', none, { small: true }))),
   ];
   const wrap = h('div', {}, ...body);
@@ -371,7 +475,7 @@ function idleBody() {
   // keep-proportions tick (a setting, not an edit) stay live; the rings button greys itself
   for (const x of wrap.querySelectorAll('input, select, textarea')) if (!x.closest('.keepprop')) x.disabled = true;
   for (const b of wrap.querySelectorAll('button')) {
-    if (b.classList.contains('off') || b.closest('.grouprow') || b.classList.contains('ringsbtn')) continue;
+    if (b.classList.contains('off') || b.closest('.grouprow') || b.closest('.actrow') || b.classList.contains('ringsbtn')) continue;
     if (tools.some(t => t.scene && t.title === b.textContent)) continue;
     ui.off(b, WHY_NONE, status);
   }
@@ -403,21 +507,20 @@ export function bedNote(b) {
 export const realVolume = (p, m) => (m.volume || 0) * Math.abs(((p.view || p.xform)?.scale || [1, 1, 1]).reduce((a, b) => a * b, 1));
 
 /** Several parts selected: their numbers added up (size is the box round them all). */
-/** Group, Intersect, Hull and Ungroup: one row in the same place for one part or several, so it
- *  never moves when the selection changes; what cannot apply is greyed and says why. */
+/** Group, Ungroup, Intersect and Hull: a fixed 2x2 grid in the same place for 0, 1, or 2+ parts;
+ *  what cannot apply is greyed and says why. */
 function groupRow() {
   const two = sel.length > 1;
   const grouped = sel.some(id => { const k = doc.top(id)?.kind; return k === 'group' || k === 'array'; });
-  const b = [
-    button('Group', () => groupSel(), { small: true, title: 'Join the selected parts into one; holes among them cut the rest (Ctrl+G)' }),
-    button('Intersect', () => groupSel('intersect'), { small: true, title: 'Keep only where the selected parts overlap (Ctrl+I)' }),
-    button('Hull', () => groupSel('hull'), { small: true, title: 'Wrap the selected parts in one convex solid, as if shrink-wrapped (Edit > Hull)' }),
-    button('Ungroup', () => ungroupSel(), { small: true, title: 'Back to separate parts; an array becomes its copies (Ctrl+Shift+G)' }),
-  ];
-  if (!sel.length) { for (const x of b) ui.off(x, WHY_NONE, status); return h('div', { class: 'row grouprow' }, ...b); }
-  if (!two) for (const x of b.slice(0, 3)) ui.off(x, 'Select two or more parts first (Shift+click, or drag a box).', status);
-  if (!grouped) ui.off(b[3], two ? 'None of these is a group or an array.' : 'This part is not a group or an array.', status);
-  return h('div', { class: 'row grouprow' }, ...b);
+  const gBtn = button('Group', () => groupSel(), { small: true, title: 'Join the selected parts into one; holes among them cut the rest (Ctrl+G)' });
+  const uBtn = button('Ungroup', () => ungroupSel(), { small: true, title: 'Back to separate parts; an array becomes its copies (Ctrl+Shift+G)' });
+  const iBtn = button('Intersect', () => groupSel('intersect'), { small: true, title: 'Keep only where the selected parts overlap (Ctrl+I)' });
+  const hBtn = button('Hull', () => groupSel('hull'), { small: true, title: 'Wrap the selected parts in one convex solid, as if shrink-wrapped (Edit > Hull)' });
+  const b = [gBtn, uBtn, iBtn, hBtn];
+  if (!sel.length) { for (const x of b) ui.off(x, WHY_NONE, status); return h('div', { class: 'row grouprow grid2' }, ...b); }
+  if (!two) for (const x of [gBtn, iBtn, hBtn]) ui.off(x, 'Select two or more parts first (Shift+click, or drag a box).', status);
+  if (!grouped) ui.off(uBtn, two ? 'None of these is a group or an array.' : 'This part is not a group or an array.', status);
+  return h('div', { class: 'row grouprow grid2' }, ...b);
 }
 
 /** An array's settings: Line, Grid or Ring, its counts and spacing. The copied part itself is
@@ -512,7 +615,7 @@ export async function scrubTo(k) {
   if (!pastUi) return;
   const { n, cur, id } = pastUi;
   k = Math.max(1, Math.min(n, Math.round(k)));
-  if (k === cur) { endPast(false); past = null; pastLabel(k); return; }   // no redraw: the slider is still being dragged
+  if (k === cur) { endPast(false); past = null; showHandles(); pastLabel(k); return; }   // no redraw: the slider is still being dragged
   const my = ++pastSeq;
   past = { id, k, ready: null };
   viewer.setHandles(null);
@@ -522,7 +625,7 @@ export async function scrubTo(k) {
   try {
     const f = await job;
     if (my !== pastSeq || !past || !f) return;
-    viewer.showPast([{ tris: f.tris, xform: f.part.xform, color: f.part.color, hole: f.part.hole }], [id], true);
+    viewer.showPast([{ tris: f.tris, xform: f.part.xform, color: f.part.color, hole: f.part.hole }], [id], !pastHideOthers);
   } catch (err) { status(err.message, true); }
 }
 /** Let go of the slider (or Enter in its box): the part takes that form, as one step. */
@@ -539,17 +642,17 @@ export async function setPast(k) {
   endPast(false);
   const q = f.part;
   meshes.set(id, { key: shapeKey(q), tris: f.tris, volume: f.volume, open: f.open });   // already built: no rebuild
-  doc.commit(`${name}: history step ${k} of ${n}`, parts => { const i = parts.findIndex(x => x.id === id); if (i >= 0) parts[i] = q; }, { kind: 'rollback' });
+  doc.commit(`${name}: history step ${k} of ${n}`, parts => { const i = parts.findIndex(x => x.id === id); if (i >= 0) parts[i] = q; }, { kind: 'rollback', formStep: k });
   status(`${name} set to history step ${k} of ${n}: ${pastUi?.hist[k - 1]?.label || ''}. Ctrl+Z undoes that.`);
 }
 export function endPast(redraw = true) {
-  if (!past && !viewer.past) return;
+  const had = !!(past || viewer.past);
   past = null;
-  showHandles();
   pastSeq++;
   pastBanner.style.display = 'none';
-  viewer.showPast(null);
-  if (redraw) renderInspector();
+  if (viewer.past) viewer.showPast(null);
+  showHandles();
+  if (had && redraw) renderInspector();
 }
 
 export function start1() {

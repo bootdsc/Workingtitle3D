@@ -51,6 +51,7 @@ export class Viewer {
     // the point the first notch found, so a surface coming closer cannot walk the aim sideways.
     // Off, each notch aims where the pointer is now, which is how it worked before.
     this.zoomHold = true;
+    this.zoomLock = false;
     let heldPoint = null, heldAt = 0, heldXY = null;
     dom.addEventListener('wheel', e => {
       e.preventDefault();
@@ -59,6 +60,26 @@ export class Viewer {
       const px = e.deltaY * (e.deltaMode === 1 ? 100 / 3 : e.deltaMode === 2 ? 800 : 1);
       const notches = Math.max(-5, Math.min(5, px / 100));
       if (!notches) return;
+      if (this.zoomLock) {
+        heldPoint = null;
+        this.controls._panOffset?.set?.(0, 0, 0);
+        this.controls._sphericalDelta?.set?.(0, 0, 0);
+        const v = this.camera.position.clone().sub(this.controls.target);
+        let d = v.length();
+        if (d < 1e-3) { v.set(160, -220, 170); d = v.length(); }
+        const zs = Math.min(10, Math.max(1, this.zoomSpeed || 5));
+        const step = Math.max(d * 0.03 * zs, 0.6 * zs) * Math.abs(notches);
+        let d1 = notches < 0
+          ? Math.max(0.5, d > step + 0.5 ? d - step : d * Math.pow(Math.max(0.2, 1 - 0.03 * zs), Math.abs(notches)))
+          : d + step;
+        const FLOOR = 1;
+        if (this.floor && notches < 0 && v.z > FLOOR) d1 = Math.max(d1, (FLOOR * d) / v.z);
+        this.controls.target.set(0, 0, 0);
+        this.camera.position.copy(v.multiplyScalar(d1 / d));
+        this.controls.update();
+        this.request();
+        return;
+      }
       const ray = this.ray(e).ray;
       // the held point lapses after a pause (ROLL ms) or as soon as the pointer leaves it (MOVED px)
       const ROLL = 150, MOVED = 24, now = performance.now();
@@ -257,6 +278,19 @@ export class Viewer {
       }
       this.onPick?.(d.hit ? d.hit.id : null, d.hit ? d.hit.face : -1, e);
     };
+  }
+
+  /** Snap the orbit target to the dead center of the build plate (0, 0, 0), keeping the
+   *  current viewing direction and distance and clearing any damping drift. */
+  recenterOnPlate() {
+    this.controls._panOffset?.set?.(0, 0, 0);
+    this.controls._sphericalDelta?.set?.(0, 0, 0);
+    const v = this.camera.position.clone().sub(this.controls.target);
+    if (v.lengthSq() < 1e-6) v.set(160, -220, 170);
+    this.controls.target.set(0, 0, 0);
+    this.camera.position.copy(v);
+    this.controls.update();
+    this.request();
   }
 
   /** Put the turning point on what the middle of the screen shows: the nearest part, else the
@@ -684,7 +718,7 @@ export class Viewer {
    *  items: [{tris, xform, color, hole}] in each part's own frame. */
   showPast(items, replace = [], others = true) {
     if (this.past) { this.past.traverse(c => { c.geometry?.dispose(); if (c.material && c.material !== this.mats.hole && c.material !== this.mats.inside) c.material.dispose(); }); this.scene.remove(this.past); this.past = null; }
-    for (const id of this.pastHidden || []) { const o = this.objs.get(id); if (o) o.group.visible = !o.part?.hidden; }
+    for (const id of this.pastHidden || []) { const o = this.objs.get(id); if (o) o.group.visible = !o.part?.hidden && (!this.soloId || this.soloId.has(id)) && !this.peekOff.has(id); }
     this.pastHidden = null;
     this.root.visible = !items || others;
     if (items) {
@@ -1279,21 +1313,35 @@ export class Viewer {
     this.request();
   }
 
-  /** Accent colors for a scheme: selection edges, picks and the inside of a cut. */
+  /** Accent and full view colors for a color-blindness preset. */
   setScheme(id) {
-    const s = { green: [0x7dcf7d, 0x2d5a2d, 0x3d7a3d], blue: [0x8cc4ff, 0x1f3d66, 0x2f5f99], mono: [0xffffff, 0x3a3a3a, 0x6a6a6a] }[id] || [0x7dcf7d, 0x2d5a2d, 0x3d7a3d];
-    this.guideColor = s[2];
+    const TABLE = {
+      mono:   { bg: '#0a0a0a', plate: '#141414', grid: '#454545', gridMajor: '#7a7a7a', select: '#ffffff', inside: '#484848', guide: '#8a8a8a', fault: '#ffe066' },
+      yellow: { bg: '#080a10', plate: '#141924', grid: '#4a5775', gridMajor: '#8599c2', select: '#b8f8ff', inside: '#185466', guide: '#d49bff', fault: '#ff85c0' },
+      protan: { bg: '#090c10', plate: '#141a22', grid: '#435063', gridMajor: '#7c92b0', select: '#b3e2ff', inside: '#1c4d73', guide: '#56b4e9', fault: '#ffd166' },
+      deutan: { bg: '#090b10', plate: '#141924', grid: '#445066', gridMajor: '#7d91b5', select: '#c4dcff', inside: '#1f4478', guide: '#4d8eff', fault: '#ffe066' },
+      tritan: { bg: '#0b0a0e', plate: '#17151c', grid: '#4d4859', gridMajor: '#8a829c', select: '#aef7ee', inside: '#175452', guide: '#2dd4bf', fault: '#ff7a93' },
+      green:  { bg: '#0a0a0a', plate: '#131713', grid: '#3c4a3c', gridMajor: '#698069', select: '#7dcf7d', inside: '#2d5a2d', guide: '#4f964f', fault: '#ffe066' },
+    };
+    const p = TABLE[id === 'blue' ? 'deutan' : id] || TABLE.mono;
+    this.bgColor = new THREE.Color(p.bg).getHex();
+    if (!this.bgImage) this.renderer.setClearColor(this.bgColor, 1);
+    this.plateColors = { plate: p.plate, grid: p.grid, gridMajor: p.gridMajor };
+    if (this.plateSpec) this.setPlate(this.plateSpec);
+    this.guideColor = new THREE.Color(p.guide).getHex();
     for (const [k, m] of Object.entries(this.mats)) {
       if (!m?.color) continue;
-      if (k === 'guide') m.color.setHex(s[2]);
-      else if (k === 'inside') { m.color.setHex(s[1]); for (const o of this.objs.values()) o.insideMat?.color.setHex(s[1]); }
-      else if (k === 'pickDim') m.color.setHex(s[1]);   // the second kind of pick: dark, below the part's own gray (mono guide gray matched it)
-      else if (/sel|pick|box|handle/i.test(k)) m.color.setHex(s[0]);
+      if (k === 'guide') m.color.set(p.guide);
+      else if (k === 'inside') { m.color.set(p.inside); for (const o of this.objs.values()) o.insideMat?.color.set(p.inside); }
+      else if (k === 'pickDim') m.color.set(p.inside);
+      else if (k === 'fault' || k === 'faultDot') m.color.set(p.fault);
+      else if (/sel|pick|box|handle/i.test(k)) m.color.set(p.select);
     }
-    this.outlineMat.uniforms.color.value.setHex(s[0]);
-    this.overColor = s[0];
-    for (const o of this.objs.values()) o.overMat?.color.setHex(s[0]);
-    this.bedLines?.material.color.setHex(s[2]);
+    this.outlineMat.uniforms.color.value.set(p.select);
+    this.hot.color.set(p.select);
+    this.overColor = new THREE.Color(p.select).getHex();
+    for (const o of this.objs.values()) o.overMat?.color.set(p.select);
+    this.bedLines?.material.color.set(p.guide);
     this.request();
   }
 
@@ -1349,46 +1397,69 @@ export class Viewer {
     return (2 * this.camera.position.distanceTo(p) * Math.tan((this.camera.fov * Math.PI) / 360)) / h;
   }
 
+  /** Cached true world bounding box of a single viewer object (exact vertex scan, re-used while
+   *  mesh key and matrixWorld match). */
+  worldBoxOf(o) {
+    o.group.updateMatrixWorld();
+    const e = o.mesh.matrixWorld.elements;
+    const mk = o.key + '|' + Array.from(e, v => v.toFixed(6)).join(',');
+    if (o._wbKey === mk && o._wb) return o._wb;
+    const t = o.tris, b = new THREE.Box3(), v = new THREE.Vector3();
+    const n = t.length / 3, stride = n > 600000 ? Math.ceil(n / 600000) : 1;
+    for (let i = 0; i < n; i += stride) {
+      const x = t[i * 3], y = t[i * 3 + 1], z = t[i * 3 + 2];
+      v.set(e[0] * x + e[4] * y + e[8] * z + e[12], e[1] * x + e[5] * y + e[9] * z + e[13], e[2] * x + e[6] * y + e[10] * z + e[14]);
+      b.expandByPoint(v);
+    }
+    o._wbKey = mk; o._wb = b;
+    return b;
+  }
+
   updateHandles() {
     const o = this.handleFor && this.objs.get(this.handleFor), B = this.handleBox && this.bounds(this.handleBox);
     const on = !!(((o && o.group.visible) || B) && this.root.visible);
     this.handles.visible = on;
     if (!on) return;
-    let M, lo, hi;
+    let M, lo, hi, wb;
     const q = new THREE.Quaternion();
-    if (B) { M = new THREE.Matrix4(); lo = B.min; hi = B.max; }
+    if (B) { M = new THREE.Matrix4(); lo = B.min; hi = B.max; wb = B.clone(); }
     else {
       o.group.updateMatrixWorld();
       M = o.group.matrixWorld;
       o.group.getWorldQuaternion(q);
       ({ min: lo, max: hi } = o.mesh.geometry.boundingBox);
+      wb = this.worldBoxOf(o);
     }
     const cx = (lo.x + hi.x) / 2, cy = (lo.y + hi.y) / 2, cz = (lo.z + hi.z) / 2;
     const w = (x, y, z) => new THREE.Vector3(x, y, z).applyMatrix4(M);
+    const wbMid = wb.getCenter(new THREE.Vector3());
     // seen from under the part's bottom (below the plate too), a second Z handle and lift cone show
     // under it as well: that handle pulls the bottom down (the top stays), that cone points down
-    const below = this.camera.position.z < w(cx, cy, lo.z).z;
-    const spots = [w(hi.x, cy, lo.z), w(lo.x, cy, lo.z), w(cx, hi.y, lo.z), w(cx, lo.y, lo.z), w(cx, cy, hi.z)];
+    const below = this.camera.position.z < wb.min.z;
+    const upVec = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+    const upright = B || Math.abs(upVec.z - 1) < 0.02;
+    // when upright, keep the 4 side resize cubes at lo.z; when tilted or inverted, center them on faces
+    const sideZ = upright ? lo.z : cz;
+    const spots = [w(hi.x, cy, sideZ), w(lo.x, cy, sideZ), w(cx, hi.y, sideZ), w(cx, lo.y, sideZ), w(cx, cy, hi.z)];
     const [size, lift, under, liftUnder] = [this.hparts.slice(0, 5), this.hparts[5], this.hparts[6], this.hparts[7]];
     size.forEach((m, i) => { m.position.copy(spots[i]); m.quaternion.copy(q); m.scale.setScalar(this.pxAt(spots[i]) * 10); });
-    const top = spots[4], px = this.pxAt(top);
+    // lift cones always sit above/below the true world top/bottom, never buried sideways when rotated
+    const top = new THREE.Vector3(wbMid.x, wbMid.y, wb.max.z), px = this.pxAt(top);
     lift.position.copy(top).add(new THREE.Vector3(0, 0, px * 34));
     lift.scale.setScalar(px * 16);
-    const bot = w(cx, cy, lo.z), pb = this.pxAt(bot);
-    under.position.copy(bot); under.quaternion.copy(q); under.scale.setScalar(pb * 10);
-    liftUnder.position.copy(bot).add(new THREE.Vector3(0, 0, -pb * 34)); liftUnder.scale.setScalar(pb * 16);
+    const bot = w(cx, cy, lo.z), botW = new THREE.Vector3(wbMid.x, wbMid.y, wb.min.z), pb = this.pxAt(botW);
+    under.position.copy(bot); under.quaternion.copy(q); under.scale.setScalar(this.pxAt(bot) * 10);
+    liftUnder.position.copy(botW).add(new THREE.Vector3(0, 0, -pb * 34)); liftUnder.scale.setScalar(pb * 16);
     under.visible = liftUnder.visible = below;
     under.userData.off = liftUnder.userData.off = !below;
-    // rings around the middle (the point turns keep still), sized to clear the part
-    const mid = w(cx, cy, cz);
-    const wb = new THREE.Box3();
-    for (const x of [lo.x, hi.x]) for (const y of [lo.y, hi.y]) for (const z of [lo.z, hi.z]) wb.expandByPoint(w(x, y, z));
+    // rings around the true world center (matching rotated()), sized from the true world box
+    const mid = wbMid;
     const half = wb.getSize(new THREE.Vector3()).multiplyScalar(0.5);
     const rpx = this.pxAt(mid);
     const look = this.camera.position.clone().sub(mid).normalize();
     for (const ring of this.handles.children.filter(c => c.userData.axis !== undefined)) {
       const a = ring.userData.axis;
-      // shown only when asked for (the Rotate box, or R held); a ring seen edge-on is a line, so hidden
+      // shown only when asked for (the Rotation button, or R held); a ring seen edge-on is a line, so hidden
       ring.visible = !!this.ringsOn && Math.abs(look.getComponent(a)) > 0.25;
       const r = (a === 0 ? Math.hypot(half.y, half.z) : a === 1 ? Math.hypot(half.x, half.z) : Math.hypot(half.x, half.y)) + rpx * 22;
       ring.position.copy(mid);

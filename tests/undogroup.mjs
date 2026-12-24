@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const { default: puppeteer } = await import(pathToFileURL(createRequire(join(process.env.PUPPETEER_DIR, 'package.json')).resolve('puppeteer-core')).href);
-const OUT = join(ROOT, '.tmp', 'undogroup'), PROFILE = join(OUT, 'chrome');
+const OUT = join(process.env.WT3D_TMP || join(ROOT, '.tmp'), 'undogroup'), PROFILE = join(OUT, 'chrome');
 rmSync(OUT, { recursive: true, force: true }); mkdirSync(OUT, { recursive: true });
 const findChrome = d => { for (const e of readdirSync(d, { withFileTypes: true })) { const p = join(d, e.name); if (e.isDirectory()) { const h = findChrome(p); if (h) return h; } else if (e.name === 'chrome.exe') return p; } return null; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -32,8 +32,16 @@ try {
     await click('.tabs button', 'Parts');
     for (const [i, n] of names.entries()) {
       if (i) await page.keyboard.down('Shift');
-      await click('.partslot .prow', n);
+      const h = await page.evaluateHandle(name => {
+        const r = [...document.querySelectorAll('.partslot .prow')].find(x => x.textContent.includes(name) && x.getClientRects().length > 0);
+        if (r) r.scrollIntoView({ block: 'nearest' });
+        return r || null;
+      }, n);
+      const el = h.asElement();
+      if (!el) throw new Error(`no .partslot .prow ${n}`);
+      await el.click();
       if (i) await page.keyboard.up('Shift');
+      await sleep(150);
     }
     await sleep(300);
   };

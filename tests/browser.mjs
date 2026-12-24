@@ -20,7 +20,7 @@ if (!process.env.PUPPETEER_DIR || !process.env.CHROME_DIR) {
   process.exit(2);
 }
 const { default: puppeteer } = await import(pathToFileURL(createRequire(join(process.env.PUPPETEER_DIR, 'package.json')).resolve('puppeteer-core')).href);
-const OUT = join(ROOT, '.tmp', 'browser');
+const OUT = join(process.env.WT3D_TMP || join(ROOT, '.tmp'), 'browser');
 const PROFILE = join(OUT, 'chrome');
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(join(OUT, 'dl'), { recursive: true });
@@ -318,18 +318,27 @@ try {
   step('no folder access: projects kept in the browser, and it says so', /in this browser/.test(msg) && /no folder access/.test(msg), msg.slice(0, 120));
   await click('dialog .btn', 'Cancel');
 
-  // rotation turns about the part's middle; Bottom Z shows where it really sits
+  // rotation turns about the part's middle; plate-resting parts automatically rebase Bottom Z to 0
   await addShape('Box');
   await sleep(600);
   const fv = async l => page.$$eval('.inspector .field', (fs, l) => +fs.find(f => f.querySelector('label').textContent === l)?.querySelector('input').value, l);
   const cx0 = await fv('Center X'), z0 = await fv('Bottom Z');
-  // the Rotation row: a heading, then X Y Z boxes on one row
-  const rotX = await page.evaluateHandle(() => [...document.querySelectorAll('.inspector .trio')].find(t => t.querySelector('.sub')?.textContent.startsWith('Rotation'))?.querySelector('.trio-row input'));
-  const rotIn = rotX.asElement();
-  if (rotIn) { await rotIn.click({ clickCount: 3 }); await rotIn.type('45'); await rotIn.press('Enter'); }
-  await sleep(500);
+  const setRotX = async val => {
+    const rotX = await page.evaluateHandle(() => [...document.querySelectorAll('.inspector .trio')].find(t => t.querySelector('.sub')?.textContent.startsWith('Rotation'))?.querySelector('.trio-row input'));
+    const rotIn = rotX.asElement();
+    if (rotIn) { await rotIn.click({ clickCount: 3 }); await rotIn.type(String(val)); await rotIn.press('Enter'); }
+    await sleep(500);
+  };
+  await setRotX(45);
   const cx1 = await fv('Center X'), z1 = await fv('Bottom Z');
-  step('rotate about the middle', Math.abs(cx1 - cx0) < 1e-3 && Math.abs(z1 - (10 - 10 * Math.SQRT2)) < 0.01 && z0 === 0, `centre X ${cx0} -> ${cx1}, bottom Z ${z0} -> ${z1}`);
+  step('rotate about the middle and rebase Bottom Z onto plate', Math.abs(cx1 - cx0) < 1e-3 && Math.abs(z1) < 1e-3 && z0 === 0, `centre X ${cx0} -> ${cx1}, bottom Z ${z0} -> ${z1}`);
+  // reset rotation, lift into mid-air, rotate: Bottom Z follows the true 3D center
+  await setRotX(0);
+  for (const f of await page.$$('.inspector .field')) if ((await f.$eval('label', l => l.textContent)) === 'Bottom Z') { const i = await f.$('input'); await i.click({ clickCount: 3 }); await i.type('25'); await i.press('Enter'); break; }
+  await sleep(400);
+  await setRotX(45);
+  const zAir = await fv('Bottom Z');
+  step('elevated rotate turns about 3D center above plate', Math.abs(zAir - (25 + 10 - 10 * Math.SQRT2)) < 0.05, `bottom Z ${zAir}`);
   await keys('d');
   await sleep(400);
   step('D drops the rotated part onto the plate', Math.abs(await fv('Bottom Z')) < 1e-3, `bottom Z ${await fv('Bottom Z')}`);

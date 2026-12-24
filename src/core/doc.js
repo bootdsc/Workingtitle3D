@@ -61,11 +61,17 @@ export function matrix(x) {
     new Vector3(...(x?.scale || [1, 1, 1])));
 }
 export function xformOf(m) {
+  const e = m.elements;
+  const offDiag = Math.max(Math.abs(e[1]), Math.abs(e[2]), Math.abs(e[4]), Math.abs(e[6]), Math.abs(e[8]), Math.abs(e[9]));
+  const r = v => Math.abs(v) < 1e-9 ? 0 : +v.toFixed(9);
+  // pure axis-aligned scale/mirror + translation: keep rot [0,0,0] and exact signed scale
+  if (offDiag < 1e-8) {
+    return { pos: [e[12], e[13], e[14]].map(r), rot: [0, 0, 0], scale: [e[0], e[5], e[10]].map(r) };
+  }
   const p = new Vector3(), q = new Quaternion(), s = new Vector3();
   m.decompose(p, q, s);
-  const e = new Euler().setFromQuaternion(q, 'XYZ');
-  const r = v => Math.abs(v) < 1e-9 ? 0 : +v.toFixed(9);
-  return { pos: p.toArray().map(r), rot: [e.x, e.y, e.z].map(a => r((a * 180) / Math.PI)), scale: s.toArray().map(r) };
+  const eu = new Euler().setFromQuaternion(q, 'XYZ');
+  return { pos: p.toArray().map(r), rot: [eu.x, eu.y, eu.z].map(a => r((a * 180) / Math.PI)), scale: s.toArray().map(r) };
 }
 
 /** Fast content id for a mesh (FNV-1a over the bytes), so a mesh is stored once. */
@@ -153,7 +159,7 @@ export class Doc {
       const c = this.history[i];
       if (!c.touched.includes(id)) continue;
       const s = c.after[id];
-      if (!s) { cur = null; continue; }
+      if (!s) continue;   // don't reset cur across Group/Ungroup gaps so identical forms aren't duplicated
       const k = formKey(s);
       if (k !== cur && c.kind !== 'rollback') out.push({ step: i + 1, label: c.label, state: s, key: k });
       cur = k;
@@ -295,7 +301,7 @@ export class Doc {
   /** Groups and arrays back to loose parts, all of them as one step (one Ungroup press is one
    *  Ctrl+Z). A group's children keep their ids; an array's first copy keeps the part's id, the
    *  rest are new. Takes one id or a list; returns the ids of the pieces, in order. */
-  ungroup(idOrIds) {
+  ungroup(idOrIds, fixPart = null) {
     const want = (Array.isArray(idOrIds) ? idOrIds : [idOrIds]).map(id => this.top(id))
       .filter(g => g && (g.kind === 'group' || g.kind === 'array'));
     if (!want.length) return [];
@@ -319,6 +325,7 @@ export class Doc {
         const made = g.kind === 'group'
           ? parts[i].children.map(c => ({ ...c, xform: xformOf(gm.clone().multiply(matrix(c.xform))) }))
           : pieces.get(g.id).map(({ c, m4 }) => ({ ...c, xform: xformOf(gm.clone().multiply(m4).multiply(matrix(g.children[0].xform))) }));
+        if (fixPart) for (const c of made) fixPart(c);
         ids.push(...made.map(c => c.id));
         parts.splice(i, 1, ...made);
       }

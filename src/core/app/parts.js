@@ -4,15 +4,14 @@ import * as ui from '../ui.js';
 import { Vector3, Quaternion, Euler, Matrix3, Matrix4 } from 'three';
 import { shapeKey, IDENT, matrix, xformOf } from '../doc.js';
 import { plate } from './commands.js';
-import { rotated } from './geom.js';
 import { smoothRegion } from '../meshcheck.js';
 import { doc, sel, setSel, showMeshes } from './docsync.js';
 import { home } from './files.js';
-import { cornerFix, faceRegion, localBounds, onLattice, snapped, worldBox } from './geom.js';
+import { cornerFix, faceRegion, localBounds, mirrored, onLattice, rotated, snapped, worldBox } from './geom.js';
 import { drawing, stopPath } from './path.js';
 import { pool } from './pool.js';
 import { curTab, inspector, moveStep, openPartList, partFly, partFlyOpen, partList, partOpts, partPanelList, partsHead, placeFlyout, shapeOpts, status } from './shell.js';
-import { SHAPES, lastDup, meshes, ready, set_lastDup } from './state.js';
+import { COLORS, DEFAULT_COLOR, OLD_GRAY, SHAPES, lastDup, meshes, ready, set_lastDup } from './state.js';
 import { cancelStep, pickSceneFace, pickStepFace, pickWall, sceneStep, step } from './steps.js';
 import { measureClick, measureOn, setMeasure, snapBar, viewer } from './viewtools.js';
 import { set_wrapPick, startWrap, wrapPick } from './wrap.js';
@@ -135,13 +134,15 @@ export function renderParts() {
 }
 function partRow(p) {
   const on = sel.includes(p.id);
+  const chipColor = (p.color || '').toLowerCase() === OLD_GRAY ? DEFAULT_COLOR : (p.color || DEFAULT_COLOR);
   const tags = [p.hole ? 'hole' : 'solid', p.mode || '', p.hidden ? 'hidden' : '', p.locked ? 'locked' : '', p.kind === 'group' ? `${p.children.length} parts` : ''].filter(Boolean).join(' · ');
+  const chip = h('span', { class: 'pchip' + (p.hole ? ' hole' : ''), style: p.hole ? '' : `background:${chipColor}`, 'aria-hidden': 'true' });
   const row = h('button', { type: 'button', class: 'prow' + (on ? ' on' : '') + (p.hidden ? ' dim' : ''), role: 'option', 'aria-selected': String(on),
     title: 'Click selects, Shift or Ctrl + click adds, double-click renames (or F2)', onclick: e => {
       if (e.detail === 2 && !e.shiftKey && !e.ctrlKey) return renamePart(p, row);   // the first click may have redrawn the row
       if (e.shiftKey || e.ctrlKey) setSel(on ? sel.filter(x => x !== p.id) : [...sel, p.id]);
       else setSel([p.id]);
-    } }, h('span', { class: 'pn' }, h('span', { class: 'ptick' }, on ? '▸' : ''), p.name), h('span', { class: 'pt' }, tags));
+    } }, h('span', { class: 'pn' }, h('span', { class: 'ptick' }, on ? '▸' : ''), chip, p.name), h('span', { class: 'pt' }, tags));
   row.dataset.id = p.id;
   row.addEventListener('keydown', e => { if (e.key === 'F2') { e.preventDefault(); e.stopPropagation(); renamePart(p, row); } });
   return row;
@@ -225,8 +226,46 @@ export function ungroupSel() {
   }
   // groups still waiting from the step before keep their dashes while one of them is taken apart
   const waiting = [...(viewer.nested || [])].filter(id => !ids.includes(id) && doc.top(id) && isGroup(id));
+  const droppedOps = ids.some(id => (doc.top(id)?.ops?.length || 0) > 0);
+  // capture expected world bounding boxes (from parent * child matrices) for groups with shear
+  // so every ungrouped child preserves its exact world (Center X, Center Y, Bottom Z)
+  const expectedBoxes = new Map();
+  for (const gid of ids) {
+    const g = doc.top(gid);
+    if (g?.kind !== 'group') continue;
+    const gm = matrix(g.xform);
+    for (const c of g.children || []) {
+      const cm = gm.clone().multiply(matrix(c.xform));
+      const e = cm.elements;
+      const c0 = new Vector3(e[0], e[1], e[2]), c1 = new Vector3(e[4], e[5], e[6]), c2 = new Vector3(e[8], e[9], e[10]);
+      const sheared = Math.abs(c0.dot(c1)) > 1e-4 * (c0.length() * c1.length() || 1)
+        || Math.abs(c0.dot(c2)) > 1e-4 * (c0.length() * c2.length() || 1)
+        || Math.abs(c1.dot(c2)) > 1e-4 * (c1.length() * c2.length() || 1);
+      if (sheared) expectedBoxes.set(c.id, cm);
+    }
+  }
   const out = [];
-  out.push(...doc.ungroup(ids));   // one step for the whole press
+  // apply any shear position correction atomically inside the single Ungroup undo step
+  out.push(...doc.ungroup(ids, expectedBoxes.size ? p => {
+    const M = expectedBoxes.get(p.id);
+    if (!M) return;
+    const pm = meshes.get(p.id);
+    if (!pm) return;
+    const lb = localBounds(pm.tris);
+    let ex0 = Infinity, ex1 = -Infinity, ey0 = Infinity, ey1 = -Infinity, ez0 = Infinity;
+    for (const x of [lb.lo[0], lb.hi[0]]) for (const y of [lb.lo[1], lb.hi[1]]) for (const z of [lb.lo[2], lb.hi[2]]) {
+      const w = new Vector3(x, y, z).applyMatrix4(M);
+      ex0 = Math.min(ex0, w.x); ex1 = Math.max(ex1, w.x); ey0 = Math.min(ey0, w.y); ey1 = Math.max(ey1, w.y); ez0 = Math.min(ez0, w.z);
+    }
+    const wb = worldBox(p, p.xform);
+    if (!wb) return;
+    const wc = wb.getCenter(new Vector3());
+    p.xform.pos = [
+      +(p.xform.pos[0] + (ex0 + ex1) / 2 - wc.x).toFixed(6),
+      +(p.xform.pos[1] + (ey0 + ey1) / 2 - wc.y).toFixed(6),
+      +(p.xform.pos[2] + ez0 - wb.min.z).toFixed(6),
+    ];
+  } : null));
   // pieces not ungrouped stay selected with the new ones (a mixed selection keeps its loose parts)
   const kept = sel.filter(id => !ids.includes(id) && doc.top(id));
   lastOut = [...kept, ...out]; warned = false;
@@ -234,7 +273,8 @@ export function ungroupSel() {
   setSel(lastOut);
   const marked = left.length > 1 || waiting.length ? [...left, ...waiting] : [];
   viewer.setNested(marked, [...lastOut, ...waiting]);
-  status(`Ungrouped: ${out.length} pieces.` + (left.length === 1 ? ' One is still a group: Ungroup again takes it apart.'
+  status(`Ungrouped: ${out.length} pieces.` + (droppedOps ? ' (Group steps removed; Ctrl+Z restores the group with its steps.)' : '')
+    + (left.length === 1 ? ' One is still a group: Ungroup again takes it apart.'
     : left.length > 1 ? ` ${left.length} are still groups (white dashed edges): click one, Shift+click for more, then Ungroup.` : ''));
 }
 
@@ -512,7 +552,144 @@ export function alignSel(axis, f) {
 }
 export function mirrorSel(axis) {
   const ids = editable();
-  if (ids.length) doc.update(ids, `Mirror ${'XYZ'[axis]}`, p => { p.xform.scale[axis] *= -1; p.xform = snapped(p, p.xform); });
+  if (ids.length) doc.update(ids, `Mirror ${'XYZ'[axis]}`, p => { p.xform = mirrored(p, axis); });
+}
+
+/** Move selected unlocked parts together along one world axis so their shared box lands at val
+ *  (Center X, Center Y, or Bottom Z). One undo step. */
+export function moveSelTo(axis, val) {
+  const ids = editable();
+  if (!ids.length || !Number.isFinite(val)) return;
+  const b = viewer.bounds(ids);
+  if (!b) return;
+  const cur = axis < 2 ? (b.min.getComponent(axis) + b.max.getComponent(axis)) / 2 : b.min.z;
+  const d = val - cur;
+  if (Math.abs(d) < 1e-7) return;
+  doc.update(ids, `Move ${ids.length > 1 ? ids.length + ' parts' : doc.top(ids[0]).name}`, p => {
+    p.xform.pos[axis] = +(p.xform.pos[axis] + d).toFixed(6);
+    p.xform = snapped(p, p.xform);
+  });
+}
+
+/** Rotate selected unlocked parts together by `deg` degrees about world axis (0 X, 1 Y, 2 Z)
+ *  through the shared world bounding-box center; rebases Bottom Z onto 0 if on/dipping under plate. */
+export function rotateSelBy(axis, deg) {
+  const ids = editable();
+  if (!ids.length || !Number.isFinite(deg) || Math.abs(deg) < 1e-9) return;
+  const boxes = new Map();
+  let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (const id of ids) {
+    const p = doc.top(id), wb = p && worldBox(p);
+    if (!wb) continue;
+    boxes.set(id, wb);
+    minX = Math.min(minX, wb.min.x); minY = Math.min(minY, wb.min.y); minZ = Math.min(minZ, wb.min.z);
+    maxX = Math.max(maxX, wb.max.x); maxY = Math.max(maxY, wb.max.y); maxZ = Math.max(maxZ, wb.max.z);
+  }
+  if (!boxes.size) return;
+  const mid = new Vector3((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
+  const qa = new Quaternion().setFromAxisAngle(new Vector3().setComponent(axis, 1), (deg * Math.PI) / 180);
+  const onPlate = Math.abs(minZ) < 0.01;
+  const nextXform = new Map();
+  let newMinZ = Infinity;
+  for (const id of boxes.keys()) {
+    const p = doc.top(id), wb = boxes.get(id);
+    const q0 = new Quaternion().setFromEuler(new Euler(...(p.xform.rot || [0, 0, 0]).map(v => v * Math.PI / 180), 'XYZ'));
+    const eu = new Euler().setFromQuaternion(qa.clone().multiply(q0), 'XYZ');
+    const rot = [eu.x, eu.y, eu.z].map(v => { const g = +(v * 180 / Math.PI).toFixed(4); return Object.is(g, -0) ? 0 : g; });
+    const nx = rotated(p, rot, { keepZ: true });
+    const c = wb.getCenter(new Vector3());
+    const to = c.clone().sub(mid).applyQuaternion(qa).add(mid);
+    nx.pos = nx.pos.map((v, j) => +(v + to.getComponent(j) - c.getComponent(j)).toFixed(6));
+    const wbNew = worldBox(p, nx);
+    if (wbNew) newMinZ = Math.min(newMinZ, wbNew.min.z);
+    nextXform.set(id, nx);
+  }
+  const shiftZ = (onPlate || (minZ >= -0.01 && newMinZ < 0)) && Number.isFinite(newMinZ) ? -newMinZ : 0;
+  doc.update([...nextXform.keys()], `Turn ${nextXform.size > 1 ? nextXform.size + ' parts' : doc.top([...nextXform.keys()][0]).name} ${+deg.toFixed(2)} deg about ${'XYZ'[axis]}`, p => {
+    const nx = nextXform.get(p.id);
+    if (shiftZ) nx.pos[2] = +(nx.pos[2] + shiftZ).toFixed(6);
+    p.xform = snapped(p, nx);
+  });
+}
+
+/** Rebase zero point: bakes each selected part's current rotation and scale into its local frame
+ *  so Rotation becomes [0, 0, 0] and Scale becomes [100%, 100%, 100%] with local origin at
+ *  (center X, center Y, bottom Z = 0). Exact 90-degree rotated parametric boxes keep their box kind.
+ *  Parts already at zero rotation and 100% scale are grounded onto Z = 0. One undo step. */
+export function rebaseZeroSel() {
+  const ids = editable();
+  if (!ids.length) { status('Select a part to rebase its zero point.'); return; }
+  const plan = [];
+  for (const id of ids) {
+    const p = doc.top(id), m = p && meshes.get(id);
+    if (!p || !m) continue;
+    const rot = p.xform.rot || [0, 0, 0], sc = p.xform.scale || [1, 1, 1];
+    const isZero = rot.every(v => Math.abs(v) < 1e-6) && sc.every(v => Math.abs(v - 1) < 1e-6);
+    const wb = worldBox(p, p.xform);
+    if (!wb) continue;
+    const wc = wb.getCenter(new Vector3());
+    const wz = wb.min.z < 0.01 ? 0 : wb.min.z;
+    if (isZero) {
+      plan.push({ id, type: 'ground', pos: [p.xform.pos[0], p.xform.pos[1], +(p.xform.pos[2] - wb.min.z + wz).toFixed(6)] });
+      continue;
+    }
+    const is90 = rot.every(v => Math.abs(v / 90 - Math.round(v / 90)) < 1e-4);
+    if (p.kind === 'box' && !(p.ops?.length) && is90 && sc.every(v => v > 0)) {
+      const M = matrix({ pos: [0, 0, 0], rot, scale: sc }).elements;
+      const sx = p.params.x, sy = p.params.y, sz = p.params.z;
+      const ext = [0, 1, 2].map(row => Math.abs(M[row]) * sx + Math.abs(M[4 + row]) * sy + Math.abs(M[8 + row]) * sz);
+      const next = { ...p.params, x: +ext[0].toFixed(6), y: +ext[1].toFixed(6), z: +ext[2].toFixed(6) };
+      plan.push({ id, type: 'box', params: next, xform: { pos: [+wc.x.toFixed(6), +wc.y.toFixed(6), +wz.toFixed(6)], rot: [0, 0, 0], scale: [1, 1, 1] } });
+      continue;
+    }
+    const RS = matrix({ pos: [0, 0, 0], rot, scale: sc });
+    const e = RS.elements, src = m.tris, out = new Float32Array(src.length);
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity;
+    for (let i = 0; i < src.length; i += 3) {
+      const x = src[i], y = src[i + 1], z = src[i + 2];
+      const tx = e[0] * x + e[4] * y + e[8] * z;
+      const ty = e[1] * x + e[5] * y + e[9] * z;
+      const tz = e[2] * x + e[6] * y + e[10] * z;
+      out[i] = tx; out[i + 1] = ty; out[i + 2] = tz;
+      if (tx < x0) x0 = tx; if (tx > x1) x1 = tx;
+      if (ty < y0) y0 = ty; if (ty > y1) y1 = ty;
+      if (tz < z0) z0 = tz;
+    }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    for (let i = 0; i < out.length; i += 3) { out[i] -= cx; out[i + 1] -= cy; out[i + 2] -= z0; }
+    if (RS.determinant() < 0) {
+      for (let i = 0; i < out.length; i += 9) {
+        for (let k = 0; k < 3; k++) { const tmp = out[i + 3 + k]; out[i + 3 + k] = out[i + 6 + k]; out[i + 6 + k] = tmp; }
+      }
+    }
+    const blob = doc.addBlob(out);
+    plan.push({ id, type: 'bake', blob, tris: out, volume: Math.abs(m.volume * sc[0] * sc[1] * sc[2]), open: m.open,
+      xform: { pos: [+wc.x.toFixed(6), +wc.y.toFixed(6), +wz.toFixed(6)], rot: [0, 0, 0], scale: [1, 1, 1] } });
+  }
+  if (!plan.length) return;
+  for (const item of plan) if (item.type === 'bake') {
+    const p = doc.top(item.id);
+    const next = { ...p, kind: 'mesh', blob: item.blob, ops: [], xform: item.xform };
+    delete next.params; delete next.children; delete next.mode;
+    ready.set(shapeKey(next), { tris: item.tris, volume: item.volume, open: item.open });
+  }
+  const byId = new Map(plan.map(x => [x.id, x]));
+  doc.update(plan.map(x => x.id), plan.length > 1 ? `Rebase zero point (${plan.length} parts)` : `Rebase zero point: ${doc.top(plan[0].id).name}`, p => {
+    const it = byId.get(p.id);
+    if (it.type === 'ground') {
+      p.xform = snapped(p, { ...p.xform, pos: it.pos });
+    } else if (it.type === 'box') {
+      p.params = it.params;
+      p.xform = snapped(p, it.xform);
+    } else {
+      p.kind = 'mesh'; p.blob = it.blob; p.ops = [];
+      delete p.params; delete p.children; delete p.mode;
+      p.xform = it.xform;
+    }
+  });
+  status(plan.every(x => x.type === 'ground')
+    ? 'Grounded on Z = 0.'
+    : `Zero point rebased to Rotation 0, 0, 0 and Scale 100%${plan.length > 1 ? ` (${plan.length} parts)` : ''}. Ctrl+Z restores the original.`);
 }
 export function duplicateSel() {
   if (!sel.length) return;

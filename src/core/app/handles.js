@@ -4,7 +4,7 @@ import * as ui from '../ui.js';
 import { Vector3, Box3, Quaternion, Euler } from 'three';
 import { matrix } from '../doc.js';
 import { doc, sel, showMeshes } from './docsync.js';
-import { localBounds, rotated } from './geom.js';
+import { localBounds, rotated, worldBox } from './geom.js';
 import { past, renderInspector } from './inspector.js';
 import { moveStep, status } from './shell.js';
 import { holdView, meshes } from './state.js';
@@ -57,7 +57,7 @@ export function multiHandle(phase, h, e) {
     if (step || past || ps.some(p => !p || p.locked || !meshes.get(p.id))) { hdrag = null; return; }
     const lbs = new Map(ps.map(p => [p.id, localBounds(meshes.get(p.id).tris)]));
     const box = new Box3();
-    for (const p of ps) box.union(cornerBox(lbs.get(p.id), p.xform));
+    for (const p of ps) { const wb = worldBox(p, p.xform); if (wb) box.union(wb); }
     hdrag = { multi: true, ps: ps.map(p => structuredClone(p)), lbs, box, next: null };
     return;
   }
@@ -96,16 +96,28 @@ export function multiResult(d, h, e) {
   }
   if (h.kind === 'rot') {
     const st = e.shiftKey ? 1 : 15, deg = Math.round(h.deg / st) * st;   // (as handleResult rounds it)
+    const onPlate = Math.abs(lo[2]) < 0.01;
+    let newMinZ = Infinity;
     for (const p of ps) {
-      const r = handleResult({ p, lb: lbs.get(p.id) }, h, e), lb = lbs.get(p.id);
-      // each part turns about its own middle (handleResult), then its middle swings about the box's
-      const c = new Vector3((lb.lo[0] + lb.hi[0]) / 2, (lb.lo[1] + lb.hi[1]) / 2, (lb.lo[2] + lb.hi[2]) / 2).applyMatrix4(matrix(p.xform));
+      const lb = lbs.get(p.id);
+      const q0 = new Quaternion().setFromEuler(new Euler(...p.xform.rot.map(v => (v * Math.PI) / 180), 'XYZ'));
       const qa = new Quaternion().setFromAxisAngle(new Vector3().setComponent(h.axis, 1), (deg * Math.PI) / 180);
+      const eu = new Euler().setFromQuaternion(qa.clone().multiply(q0), 'XYZ');
+      const rot = [eu.x, eu.y, eu.z].map(v => { const g = +((v * 180) / Math.PI).toFixed(4); return Object.is(g, -0) ? 0 : g; });
+      const part = structuredClone(p);
+      part.xform = rotated(p, rot, { keepZ: true });
+      // each part turns about its own true world center, then swings about the box's center
+      const wb0 = worldBox(p, p.xform);
+      const c = wb0 ? wb0.getCenter(new Vector3()) : new Vector3((lb.lo[0] + lb.hi[0]) / 2, (lb.lo[1] + lb.hi[1]) / 2, (lb.lo[2] + lb.hi[2]) / 2).applyMatrix4(matrix(p.xform));
       const to = c.clone().sub(mid).applyQuaternion(qa).add(mid);
-      const x = { part: r.part, view: r.part.xform };
+      const x = { part, view: structuredClone(part.xform) };
       move(x, to.sub(c).toArray());
+      const wb1 = worldBox(p, x.view);
+      if (wb1) newMinZ = Math.min(newMinZ, wb1.min.z);
       out.set(p.id, x);
     }
+    const shiftZ = (onPlate || (lo[2] >= -0.01 && newMinZ < 0)) && Number.isFinite(newMinZ) ? -newMinZ : 0;
+    if (shiftZ) for (const x of out.values()) move(x, [0, 0, shiftZ]);
     return { out, same: !deg, label: `Turn ${n} parts ${deg} deg about ${'XYZ'[h.axis]}`, text: `Turn ${deg} deg about ${'XYZ'[h.axis]} (${n} parts)${e.shiftKey ? '' : '  (Shift: 1 deg steps)'}` };
   }
   // size: the box's new size on the pulled axis, in move steps; the point that stays: the far side

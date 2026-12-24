@@ -1,36 +1,32 @@
 # Accessibility
 
-Workingtitle3D is built by someone with a rare form of color blindness, for everyone who sees
-color differently or not at all.
+Workingtitle3D is built for people who see color differently or not at all.
 
 ## What it does now
 
-- No state is shown by hue alone. Selected, hole, locked, open and checked are said in
-  words, marks or lightness as well.
-- Errors use one bright yellow with the word ERROR, readable in grayscale.
-- Three color schemes in the View menu: High contrast (default, white and grays only), Green,
-  and Blue (for red-green color blindness). The Theme builder makes any other.
-- Text contrast on the default scheme works out at 8.8:1 to 19.8:1 against the panels
-  (WCAG ratio, from its color values).
-- Overhangs show as stripes, a pattern rather than a color. The printer bed outline is dashed,
-  and whether a part fits the bed is said in words.
-- Tooltips in the View menu explain each control on hover, and say why a greyed-out one is
-  unavailable. They are off by default.
-- Every action has a menu item, and most have a key.
+- No state is shown by hue alone. Selected, hole, locked, open, pressed, and checked are always shown in words, marks, dashes, or lightness as well.
+- Errors show the word `ERROR` in a high-contrast error color tuned to each preset.
+- **Five color-blindness presets** (plus Classic green) in the `View` menu, and the Theme builder for any custom palette:
+  1. **Monochrome (Achromatopsia)** — default. White and stepped grays only, lifted borders and 3D grid lines to avoid dark-on-dark crush.
+  2. **Yellow-cone (Stepped contrast)** — designed for yellow-cone deficiency where shades of one hue and dark-on-dark blur together. Zero yellow reliance (rose-magenta `ERROR`s), wide luminance staircase across panels/controls/borders/grid, deep teal active fill with ice-cyan highlights, and violet guide lines.
+  3. **Protanopia (Red-blind)** — Azure sky blue and warm gold on stepped cool-charcoal panels and grid.
+  4. **Deuteranopia (Green-blind)** — Cobalt blue and crisp amber on stepped navy-slate panels and grid.
+  5. **Tritanopia (Blue-yellow)** — Turquoise-teal and high-contrast coral-rose errors on stepped warm-slate panels and grid.
+  - **Classic green** — preserved original green theme with lifted borders and clearer grid lines.
+- All built-in presets maintain WCAG AAA text contrast (7:1+) and clear dark-layer separation between background, panels, buttons, borders, and 3D grid lines.
+- Overhangs show as stripes, a pattern rather than a color. The printer bed outline is dashed, and whether a part fits the bed is stated in words.
+- Tooltips in the View menu explain each control on hover and explain why a greyed-out control is unavailable (off by default).
+- Every action has a menu item, and most have a keyboard shortcut.
 
 ## Offline and account-free
 
-It works with no network at all and asks for no account. Many free modellers demand a login
-even when they run on your own machine. This one does not, and will not. Being able to use a
-tool without handing over an identity is part of being able to use it at all.
+It works with no network at all and asks for no account.
 
 ## Known gaps
 
 - The 3D view is not usable with a screen reader.
-- Part colors you pick yourself use a standard palette and do not change with the scheme.
-- Keyboard focus is not yet shown clearly on every control.
+- Part colors you pick yourself use a standard filament palette and do not change with the scheme.
 
 ## Report a problem
 
-Open an issue describing what you could not do and what you use (screen reader, color
-vision type, keyboard only). Accessibility problems are treated as bugs.
+Open an issue describing what you could not do and what you use (screen reader, color vision type, keyboard only). Accessibility problems are treated as bugs.

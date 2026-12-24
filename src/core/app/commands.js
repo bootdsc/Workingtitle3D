@@ -4,18 +4,18 @@ import tools from 'virtual:tools-ui';
 import * as ui from '../ui.js';
 import * as folders from '../folders.js';
 import { SCHEMES, closeFloat, customTheme, floatEl, scheme, setScheme, setTips, showBackdropPanel, showPlatePicPanel, showThemeBuilder, tipsOn } from './appearance.js';
-import { alignLit, doc, redo, sel, setSel, set_alignLit, undo } from './docsync.js';
+import { alignLit, doc, redo, rewound, sel, setSel, set_alignLit, undo } from './docsync.js';
 import { exportDialog, exportModel, importFiles, lastProject, newProject, openProject, pickProjectFolder, renameProject, reopenLast, saveProjectFile } from './files.js';
 import { buildFrame, editFrame, frame, frameBack, frameEnter, frameToEdit, setFrameMode, setFramePlate, showFrame, toggleFrameLock } from './frame3d.js';
 import { hdrag } from './handles.js';
 import { endPast, past, renderInspector } from './inspector.js';
-import { arrangeParts, arraySel, endLayFlat, flatPick, layFlatNext, mirrorCopySel, startLayFlat } from './parts.js';
+import { arrangeParts, arraySel, endLayFlat, flatPick, layFlatNext, mirrorCopySel, rebaseZeroSel, startLayFlat } from './parts.js';
 import { cancelPlace, clipboard, commitPlace, copySel, deleteSel, dropToPlate, duplicateSel, endFaceSnap, facePlane, fsnap, groupSel, hideSel, mirrorSel, nudge, paste, placing, setHole, showAll, startFaceSnap, startSlidePick, toggleLock, ungroupSel } from './parts.js';
 import { clearPiece, drawing, eraseLog, eraseUndo, finishPiece, pointBack, renderPathFly, setPathTool, startPath, stopPath } from './path.js';
-import { closeColors, colorFor, importInput, keysTab, moveStep, panes, setKeysTab, status } from './shell.js';
+import { closeColors, colorFor, importInput, keysTab, moveStep, panelScaleOn, panes, setKeysTab, setPanelScale, status } from './shell.js';
 import { project } from './state.js';
 import { cancelStep, endScene, sceneStep, startScene, step } from './steps.js';
-import { faultsOn, gridOn, mPts, measureOn, measureText, ringsHeld, rotateOn, setFaults, setMeasure, setStereo, set_gridOn, set_mPts, set_ringsHeld, showStereoPop, stereo, view, viewer } from './viewtools.js';
+import { faultsOn, gridOn, mPts, measureOn, measureText, ringsHeld, rotateOn, setFaults, setMeasure, setStereo, setZoomLock, set_gridOn, set_mPts, set_ringsHeld, showStereoPop, stereo, view, viewer, zoomLock } from './viewtools.js';
 import { cancelWrap, wrap, wrapPick } from './wrap.js';
 const { h, button, card } = ui;
 
@@ -83,6 +83,8 @@ export function showAccessPop() {
       status(v ? 'Steady zoom point on: one roll of the wheel keeps aiming at the point it started on.'
         : 'Steady zoom point off: each notch aims where the pointer is now.');
     }), 'One roll of the wheel keeps aiming at the point the first notch found, so a surface coming closer cannot walk the aim sideways'),
+    ui.tip(ui.check('Page center zoom lock', zoomLock, v => setZoomLock(v)),
+      'Whenever you zoom in or zoom out, instantly recenter on the dead center of the build plate'),
     h('div', { class: 'row' }, button('Done', () => showGridPop(false), { small: true })));
 }
 
@@ -178,8 +180,10 @@ export function setKeyStrip(on) {
 }
 
 export function zoom(f) {
+  if (viewer.zoomLock) viewer.recenterOnPlate();
   const c = viewer.camera, t = viewer.controls.target;
   c.position.sub(t).multiplyScalar(f).add(t);
+  viewer.controls.update();
   viewer.request();
 }
 export function set_path3dOn(v) { path3dOn = v; }
@@ -210,7 +214,7 @@ menubar = h('nav', { class: 'menubar' },
   ]),
   menu('Edit', [
     ['Undo', () => undo(), { key: 'Ctrl+Z', off: () => !doc.at && 'Nothing to undo' }],
-    ['Redo', () => redo(), { key: 'Ctrl+Shift+Z', off: () => !sel.length && doc.at >= doc.history.length && 'Nothing to redo' }],
+    ['Redo', () => redo(), { key: 'Ctrl+Shift+Z', off: () => doc.at >= doc.history.length && !rewound.length && 'Nothing to redo' }],
     '-',
     ['Copy', () => copySel(), { key: 'Ctrl+C', off: none }],
     ['Paste', () => paste(), { key: 'Ctrl+V', off: () => !clipboard && 'Copy a part first' }],
@@ -235,6 +239,7 @@ menubar = h('nav', { class: 'menubar' },
     ['Mirror copy back', () => mirrorCopySel(1), { off: none, tip: 'A mirrored copy touching the back of the selection' }],
     ['Mirror copy above', () => mirrorCopySel(2), { off: none, tip: 'A mirrored copy standing on top of the selection' }],
     ['Lay flat', () => startLayFlat(), { key: 'Shift+D', off: () => sel.length !== 1 && 'Select one part', tip: 'Click a face and the part turns it down onto the plate; N steps through its flat faces' }],
+    ['Rebase zero point', () => rebaseZeroSel(), { off: none, tip: 'Bake current rotation and scale into the part so Rotation resets to 0, 0, 0 and Scale to 100%, grounded on Z = 0' }],
     ['Arrange', () => arrangeParts(), { key: 'Shift+A', tip: 'Set the shown parts (or the selected ones) out on the plate in rows, 5 mm apart, each standing on it' }],
     ['Drop to plate', () => dropToPlate(), { key: 'D', off: none }],
     ['Lock / unlock', () => toggleLock(), { key: 'Ctrl+L', off: none }],
@@ -244,6 +249,7 @@ menubar = h('nav', { class: 'menubar' },
   menu('View', [
     ['Show faults', () => setFaults(!faultsOn), { on: () => faultsOn, tip: 'Mark where parts are not closed: open, over-shared and wrongly turned edges, in yellow' }],
     ['Show grid', () => { set_gridOn(!gridOn); viewer.setGrid(gridOn); }, { on: () => gridOn }],
+    ['Page center zoom lock', () => setZoomLock(!zoomLock), { on: () => zoomLock, tip: 'Whenever you zoom in or zoom out, always recenter on the build plate' }],
     ['Measure', () => setMeasure(!measureOn), { on: () => measureOn, key: 'T', tip: 'Click two points, on parts or the plate, for the distance between them' }],
     ['3D path (work in progress)', () => setPath3d(!path3dOn), { on: () => path3dOn, tip: 'Off by default, still being built: the 3D frame tool in Path, for drawing in space' }],
     ['Show overhangs', () => setOverhangs(!overhangsOn), { on: () => overhangsOn, tip: 'Stripe the faces that hang out past the angle set in Grid and printer (45 deg unless changed); they face down, so look from below' }],
@@ -254,6 +260,7 @@ menubar = h('nav', { class: 'menubar' },
     '-',
     ['Key bindings', () => setKeysTab(!keysTab), { on: () => keysTab, tip: 'A Keys tab beside Parts listing every mouse move and key' }],
     ['Key strip', () => setKeyStrip(!keyStripOn), { on: () => keyStripOn, tip: 'The everyday keys, faint along the bottom of the view' }],
+    ['Scale (%) in panel', () => setPanelScale(!panelScaleOn), { on: () => panelScaleOn, tip: 'Show or hide the Scale (%) boxes in the right-hand Transform section' }],
     ['Tooltips', () => setTips(!tipsOn), { on: () => tipsOn, tip: 'Show what a control does when the pointer rests on it' }],
     ['Accessibility...', () => showAccessPop(), { tip: 'Scroll to zoom speed' }],
     ['Stereo', () => setStereo(!stereo.on), { on: () => stereo.on, tip: 'Side by side for phone goggles and headsets: the app twice, an eye each' }],

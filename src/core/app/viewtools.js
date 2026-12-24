@@ -99,7 +99,28 @@ export const PLATE_ICON = '<svg viewBox="0 0 24 24" width="28" height="28" fill=
 export const BRING_ICON = '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><rect x="8" y="8" width="8" height="8" rx="1"/><path d="M2 12H6M4.5 10.5 6 12 4.5 13.5M22 12H18M19.5 10.5 18 12 19.5 13.5M12 2V6M10.5 4.5 12 6 13.5 4.5M12 22V18M10.5 19.5 12 18 13.5 19.5"/></svg>';
 // beside Front: the turn rings on or off, the same switch as the panel's Turn rings button
 export const RINGS_ICON = '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><ellipse cx="12" cy="12" rx="9" ry="3.6"/><ellipse cx="12" cy="12" rx="3.6" ry="9"/><path d="M19 9.9 21.4 12 19 14.1" stroke-width="1.6"/></svg>';
+export const ZOOM_LOCK_ICON = '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="6.5"/><path d="M12 2.5V7.5M12 16.5V21.5M2.5 12H7.5M16.5 12H21.5"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/></svg>';
 export let ringsIcon;
+export let zoomLock = false;
+export let zoomLockIcon;
+const ZOOM_LOCK_TIP = 'Page center zoom lock: when on, zooming in or out always recenters on the build plate';
+function paintZoomLock() {
+  if (!zoomLockIcon) return;
+  zoomLockIcon.classList.toggle('on', zoomLock);
+  zoomLockIcon.setAttribute('aria-pressed', String(zoomLock));
+}
+export function setZoomLock(on = !zoomLock, quiet = false) {
+  zoomLock = !!on;
+  if (viewer) {
+    viewer.zoomLock = zoomLock;
+    if (zoomLock && !quiet) viewer.recenterOnPlate();
+  }
+  paintZoomLock();
+  if (quiet) return;
+  folders.remember('zoomlock', zoomLock).catch(() => {});
+  status(zoomLock ? 'Page center zoom lock on: zooming in or out always recenters on the build plate.'
+    : 'Page center zoom lock off: zooming aims at the pointer.');
+}
 export let views;
 
 /** Parts wholly off the plate (beside it, or wholly under it) come back: each just inside the
@@ -251,6 +272,12 @@ ringsIcon = (() => {
   b.innerHTML = RINGS_ICON;
   return b;
 })();
+zoomLockIcon = (() => {
+  const b = h('button', { type: 'button', class: 'viewbtn side r4', 'aria-label': 'Page center zoom lock',
+    'aria-pressed': 'false', title: ZOOM_LOCK_TIP, onclick: () => setZoomLock() });
+  b.innerHTML = ZOOM_LOCK_ICON;
+  return b;
+})();
 views = h('div', { class: 'overlay tl' },
   ...[['iso', 'Fit (F)'], ['top', 'Top'], ['front', 'Front'], ['left', 'Left'], ['right', 'Right'], ['bottom', 'Bottom']].map(([k, l]) => {
     const b = h('button', { type: 'button', class: 'viewbtn', title: l, 'aria-label': l, onclick: () => viewer.view(k, k === 'iso' ? sel : []) });
@@ -259,7 +286,7 @@ views = h('div', { class: 'overlay tl' },
   }),
   (() => { const b = h('button', { type: 'button', class: 'viewbtn side r1', title: 'Plate to the middle: the whole plate in the middle of the view', 'aria-label': 'Plate to the middle', onclick: () => { viewer.viewPlate(); status('The plate is back in the middle of the view.'); } }); b.innerHTML = PLATE_ICON; return b; })(),
   (() => { const b = h('button', { type: 'button', class: 'viewbtn side r2', title: 'Bring in: parts lying wholly off the plate are moved back onto it', 'aria-label': 'Bring parts onto the plate', onclick: () => bringIn() }); b.innerHTML = BRING_ICON; return b; })(),
-  ringsIcon);
+  ringsIcon, zoomLockIcon);
 cutSeg.title = 'Cut the view open along X, Y or Z';
 cut = h('div', { class: 'overlay cutbar' }, cutSeg, cutBox, cutBtn);
 pastBanner = h('div', { class: 'banner', style: 'display:none' });
@@ -274,6 +301,8 @@ catch (e) {
   throw e;
 }
 view.viewer = viewer;   // for the browser test
+viewer.zoomLock = zoomLock;
+folders.recall('zoomlock').then(v => { if (typeof v === 'boolean') setZoomLock(v, true); }).catch(() => {});
 
 // ---- stereo (View > Stereo): for phone goggles and headsets; see stereo.js -------------------------
 stereo = new Stereo(app, viewer);

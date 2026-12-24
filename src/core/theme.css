@@ -23,10 +23,12 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 /* scrollbar-color would switch the rules above off in Chromium: only where they are not known */
 @supports not selector(::-webkit-scrollbar) { * { scrollbar-color: var(--line) var(--bg); } }
 
-#app { display: grid; height: 100%; grid-template: "view side" 1fr / 1fr 240px; }
+#app { display: grid; height: 100%; grid-template: "view side" 1fr / 1fr 260px; }
 #app.folded { grid-template: "view" 1fr / 1fr; }
-#app.folded aside { position: absolute; top: 0; right: 0; width: 240px; z-index: 5; border-bottom: 1px solid var(--border);
+#app.folded aside { position: absolute; top: 0; right: 0; width: 260px; z-index: 5; border-bottom: 1px solid var(--border);
   border-bottom-left-radius: 4px; padding-bottom: 6px; }
+body.stereo #app { grid-template-columns: 1fr 240px; }
+body.stereo #app.folded aside { width: 240px; }
 #app.folded aside > .pane { display: none !important; }
 #app.folded header { right: 250px; }
 
@@ -88,10 +90,21 @@ aside > .tabrow .fold { margin-bottom: 3px; }
   color: var(--gray); cursor: default; font-weight: 400; }
 /* a switch that is on says so with a check mark as well as the lit fill */
 .btn[aria-pressed="true"]::before { content: "\2713\00a0"; }
-.ringsbtn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
-.ringsbtn .ico, .ringsbtn .ico svg { width: 16px; height: 16px; display: inline-flex; }
+.ringsbtn { display: inline-flex; align-items: center; justify-content: center; gap: 3px; }
+.ringsbtn .ico, .ringsbtn .ico svg { width: 14px; height: 14px; display: inline-flex; flex: none; }
+.btn[aria-pressed="true"]::before { content: "\2713\00a0"; }
+.row.grid3 > .btn { font-size: 12px; padding-left: 2px; padding-right: 2px; }
 .row.grouprow { gap: 3px; }
 .row.grouprow > .btn { padding-left: 2px; padding-right: 2px; min-width: 0; font-size: 12px; }
+/* uniform grid squares for the right-hand pane so every button sits in an exact column */
+.grid2 { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.grid3 { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.grid2 > .btn, .grid3 > .btn { width: 100%; min-width: 0; padding-left: 3px; padding-right: 3px; overflow: hidden; text-overflow: ellipsis; }
+.row.align.grid-align { display: grid; grid-template-columns: 18px repeat(3, minmax(0, 1fr)); gap: 4px; align-items: center; margin-top: 3px; }
+.row.align.grid-align > .btn { width: 100%; min-width: 0; padding-left: 2px; padding-right: 2px; font-size: 12px; }
+.isec { border-top: 1px solid var(--border); margin-top: 7px; padding-top: 6px; }
+.isec:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
+.isec-title { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .9px; color: var(--gray); margin-bottom: 3px; }
 .btn.small { min-height: 22px; padding: 1px 8px; font-size: 12px; }
 
 .seg { display: flex; background: var(--hex); border: 1px solid var(--line); border-radius: 3px; padding: 1px; gap: 1px; }
@@ -136,8 +149,9 @@ aside .btn.small { min-height: 24px; padding: 2px 8px; font-size: inherit; }
 /* color and Hide other parts on one row */
 .pairrow { display: flex; align-items: center; gap: 10px; }
 .pairrow > .check { margin-top: 0; white-space: nowrap; }
-.row.steps { gap: 3px; }
-.row.steps > .btn { padding-left: 4px; padding-right: 4px; }
+.row.steps { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.row.steps > .btn { width: 100%; min-width: 0; padding-left: 4px; padding-right: 4px; overflow: hidden; text-overflow: ellipsis; }
+.row.steps > .btn:last-child:nth-child(odd) { grid-column: 1 / -1; }
 
 input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 18px; background: none; margin: 0; }
 input[type=range]::-webkit-slider-runnable-track { height: 4px; background: var(--line); border-radius: 3px; }
@@ -175,8 +189,8 @@ input[type=checkbox]:checked::after { content: ""; width: 7px; height: 4px; bord
 .viewbtn:hover { background: var(--hex-hover); border-color: var(--green-dk); color: var(--glow); }
 .viewbtn:active, .movestep:active { background: var(--hex-active); }
 .viewbtn svg { width: clamp(18px, calc((100cqh - 385px) / 6 - 10px), 28px); height: auto; }
-/* a view button that stays pressed (the turn rings), lit as a lit tool is */
-.viewbtn.on { background: var(--hex-active); border-color: var(--green-dim); color: var(--glow); box-shadow: inset 0 0 0 2px var(--glow); }
+/* a view button that stays pressed (the turn rings, zoom lock), lit as a lit tool is */
+.viewbtn.on, .overlay.tl > .viewbtn.on { background: var(--hex-active); border-color: var(--glow); color: var(--glow); box-shadow: inset 0 0 0 2px var(--glow), 0 1px 4px rgba(0,0,0,.7); }
 /* a second column beside Fit and Top: plate to the middle, bring parts in */
 .overlay.tl { top: 52px; left: 6px; display: grid; grid-template-columns: auto auto; align-items: start; gap: 2px; background: none; border: 0; padding: 0; }
 .overlay.tl > .viewbtn { grid-column: 1; box-shadow: 0 1px 4px rgba(0,0,0,.7); }
@@ -184,6 +198,7 @@ input[type=checkbox]:checked::after { content: ""; width: 7px; height: 4px; bord
 .overlay.tl > .viewbtn.side.r1 { grid-row: 1; }
 .overlay.tl > .viewbtn.side.r2 { grid-row: 2; }
 .overlay.tl > .viewbtn.side.r3 { grid-row: 3; }
+.overlay.tl > .viewbtn.side.r4 { grid-row: 4; }
 /* move step: one column bottom left, as wide as the cut panel is tall, sitting above it */
 .overlay.bl { bottom: 72px; left: 6px; flex-direction: column; gap: 2px; background: rgba(20,20,20,.92);
   border: 1px solid var(--border); border-radius: 4px; padding: 2px; }
@@ -327,11 +342,58 @@ dialog .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12
 .row.align { gap: 4px; }
 .row.align .axis { width: 16px; color: var(--gray); font-family: var(--mono); font-size: 12px; }
 
-/* color schemes: each swaps the one accent family; YELLOW stays the error color in all */
-:root[data-scheme="blue"] { --green: #5aa9ff; --green-dk: #1f3d66; --green-dim: #2f5f99; --glow: #8cc4ff;
-  --hex-hover: #1f2633; --hex-active: #1b2a40; }
-:root[data-scheme="mono"] { --green: #e6e6e6; --green-dk: #3a3a3a; --green-dim: #6a6a6a; --glow: #ffffff;
-  --hex-hover: #2a2a2a; --hex-active: #333333; --gray: #b8b8b8; --gray-lt: #e6e6e6; --border: #4a4a4a; --text: #ececec; --line: #5a5a5a; }
+/* color-blindness presets: 5 varieties + classic green.
+   Stepped dark-layer luminance prevents dark-on-dark crush; errors keep high contrast in every preset. */
+:root[data-scheme="mono"] {
+  --black: #000000; --bg: #0a0a0a; --panel: #181818; --hex: #252525;
+  --hex-hover: #333333; --hex-active: #3f3f3f; --border: #545454; --line: #6e6e6e;
+  --gray: #b8b8b8; --gray-lt: #e6e6e6; --text: #f0f0f0;
+  --green: #e6e6e6; --green-dk: #454545; --green-dim: #7a7a7a; --glow: #ffffff;
+  --yellow: #ffe066;
+}
+:root[data-scheme="yellow"] {
+  --black: #000000; --bg: #080a10; --panel: #171c28; --hex: #283144;
+  --hex-hover: #3a4763; --hex-active: #185466; --border: #5c6d8f; --line: #7a8fb8;
+  --gray: #bccae0; --gray-lt: #e8eef7; --text: #f4f7fc;
+  --green: #5ce1e6; --green-dk: #185466; --green-dim: #5ce1e6; --glow: #b8f8ff;
+  --yellow: #ff85c0;
+}
+:root[data-scheme="protan"] {
+  --black: #000000; --bg: #090c10; --panel: #171d26; --hex: #242e3b;
+  --hex-hover: #314054; --hex-active: #1c4d73; --border: #52647a; --line: #6e839e;
+  --gray: #b8c7d9; --gray-lt: #e6eef7; --text: #f2f6fb;
+  --green: #56b4e9; --green-dk: #1c4d73; --green-dim: #56b4e9; --glow: #b3e2ff;
+  --yellow: #ffd166;
+}
+:root[data-scheme="deutan"] {
+  --black: #000000; --bg: #090b10; --panel: #171c27; --hex: #242c3e;
+  --hex-hover: #323e57; --hex-active: #1f4478; --border: #51607d; --line: #6c7fa3;
+  --gray: #b8c4db; --gray-lt: #e5ebf7; --text: #f2f5fb;
+  --green: #4d8eff; --green-dk: #1f4478; --green-dim: #4d8eff; --glow: #c4dcff;
+  --yellow: #ffe066;
+}
+:root[data-scheme="tritan"] {
+  --black: #000000; --bg: #0b0a0e; --panel: #1a1820; --hex: #292533;
+  --hex-hover: #383347; --hex-active: #175452; --border: #5c566b; --line: #7a738c;
+  --gray: #c2bccf; --gray-lt: #ece8f2; --text: #f5f2f9;
+  --green: #2dd4bf; --green-dk: #175452; --green-dim: #2dd4bf; --glow: #aef7ee;
+  --yellow: #ff7a93;
+}
+:root[data-scheme="green"] {
+  --black: #000000; --bg: #0a0a0a; --panel: #151815; --hex: #202620;
+  --hex-hover: #293629; --hex-active: #203b20; --border: #3d4a3d; --line: #526352;
+  --gray: #a8b5a8; --gray-lt: #d4e0d4; --text: #e8f0e8;
+  --green: #5cb85c; --green-dk: #2d5a2d; --green-dim: #4f964f; --glow: #85e085;
+  --yellow: #ffe066;
+}
+/* legacy alias */
+:root[data-scheme="blue"] {
+  --black: #000000; --bg: #090b10; --panel: #171c27; --hex: #242c3e;
+  --hex-hover: #323e57; --hex-active: #1f4478; --border: #51607d; --line: #6c7fa3;
+  --gray: #b8c4db; --gray-lt: #e5ebf7; --text: #f2f5fb;
+  --green: #4d8eff; --green-dk: #1f4478; --green-dim: #4d8eff; --glow: #c4dcff;
+  --yellow: #ffe066;
+}
 .tipbox { display: none; position: fixed; z-index: 20; max-width: 280px; background: var(--panel); color: var(--gray-lt);
   border: 1px solid var(--green-dim); border-radius: 3px; padding: 5px 8px; font-size: 12px; pointer-events: none;
   box-shadow: 0 2px 8px rgba(0,0,0,.8); }
@@ -361,7 +423,11 @@ dialog .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12
 .viewbtn.off, .viewbtn.off:hover { color: var(--gray); border-style: dashed; background: var(--panel); box-shadow: none; cursor: default; }
 .ringsbtn.off .ico { opacity: .6; }
 .prow .ptick { display: inline-block; width: 12px; color: var(--glow); }
-.prow .pn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow .pn { display: inline-flex; align-items: center; gap: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow .pchip { flex: none; width: 8px; height: 8px; border-radius: 2px; border: 1px solid var(--gray); display: inline-block; }
+.prow .pchip.hole { border-style: dashed; background: transparent !important; }
+.partslot h3 { gap: 4px; }
+.partslot h3 .btn { padding: 1px 5px; font-size: 11px; }
 .clist { display: flex; flex-direction: column; gap: 1px; }
 .citem { display: grid; grid-template-columns: 14px 16px 1fr auto; gap: 6px; align-items: center; width: 100%; text-align: left;
   font: inherit; color: var(--gray-lt); background: none; border: 1px solid transparent; border-radius: 3px; padding: 3px 4px; cursor: pointer; }

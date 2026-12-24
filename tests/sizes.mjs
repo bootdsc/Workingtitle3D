@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 if (!process.env.PUPPETEER_DIR || !process.env.CHROME_DIR) { console.log('Set PUPPETEER_DIR and CHROME_DIR.'); process.exit(2); }
 const { default: puppeteer } = await import(pathToFileURL(createRequire(join(process.env.PUPPETEER_DIR, 'package.json')).resolve('puppeteer-core')).href);
-const OUT = join(ROOT, '.tmp', 'sizes'), PROFILE = join(OUT, 'chrome');
+const OUT = join(process.env.WT3D_TMP || join(ROOT, '.tmp'), 'sizes'), PROFILE = join(OUT, 'chrome');
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 const findChrome = dir => {
@@ -80,8 +80,13 @@ try {
   const L = await labels();
   step('a group has Width, Depth, Height', ['Width', 'Depth', 'Height'].every(l => L.includes(l)), L.join(', '));
   await setField('Height', 30);
+  const scaleHidden = await page.$$eval('.inspector .trio', ts => !ts.some(t => t.querySelector('.sub').textContent.startsWith('Scale')));
+  // redisplay Scale (%) via View menu
+  for (const t of await page.$$('.menubar .mtitle')) if ((await t.evaluate(n => n.textContent)) === 'View') { await t.click(); break; }
+  await sleep(100);
+  for (const b of await page.$$('.menu.open .mitem')) if ((await b.$eval('.mlabel', n => n.textContent)).includes('Scale (%) in panel')) { await b.click(); await sleep(200); break; }
   const scaleZ = () => page.$$eval('.inspector .trio', ts => +ts.find(t => t.querySelector('.sub').textContent.startsWith('Scale'))?.querySelectorAll('input')[2]?.value);
-  step('typed height sets the group to 30 mm', (await dims())[2] === '30.00' && Math.abs(await scaleZ() - 150) < 1e-6, `${(await dims()).join(' x ')}, scale Z ${await scaleZ()} %`);
+  step('typed height sets the group to 30 mm (Scale hidden by default, shown via View)', scaleHidden && (await dims())[2] === '30.00' && Math.abs(await scaleZ() - 150) < 1e-6, `hidden=${scaleHidden}, ${(await dims()).join(' x ')}, scale Z ${await scaleZ()} %`);
   const w0 = await fieldVal('Width');
   await setField('Width', 70);
   step('typed width kept exactly, height untouched', Math.abs(await fieldVal('Width') - 70) < 1e-3 && (await dims())[2] === '30.00', `width ${w0} -> ${await fieldVal('Width')}`);

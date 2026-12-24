@@ -15,14 +15,20 @@ const { h, button, seg, mm } = ui;
 // tip says why it is off. Schemes: one accent family each, so nothing rests on telling hues apart.
 export let tipsOn = false, scheme = 'mono';
 export const SCHEMES = [
-  ['green', 'Green', 'Greens and grays'],
-  ['blue', 'Blue', 'Blues and grays, for red-green color blindness'],
-  ['mono', 'High contrast', 'The default: white and grays only, the most contrast'],
+  ['mono', 'Monochrome (Achromatopsia)', 'Default: white and stepped grays only, high contrast, no hue reliance'],
+  ['yellow', 'Yellow-cone (Stepped contrast)', 'Stepped luminance layers, teal/ice-cyan accents, rose-magenta errors (no yellow or dark-on-dark)'],
+  ['protan', 'Protanopia (Red-blind)', 'Azure sky blue and warm gold on stepped cool-charcoal panels'],
+  ['deutan', 'Deuteranopia (Green-blind)', 'Cobalt blue and crisp amber on stepped navy-slate panels'],
+  ['tritan', 'Tritanopia (Blue-yellow)', 'Turquoise-teal and high-contrast coral-rose errors on stepped warm-slate panels'],
+  ['green', 'Classic green', 'Original green theme with lifted borders and clearer grid lines'],
 ];
+export const SCHEME_ALIASES = { blue: 'deutan' };
 export let tipBox;
 export let tipTimer = 0, tipFor = null;
 export function setTips(on) { tipsOn = on; if (!on) tipBox.style.display = 'none'; folders.remember('tips', on).catch(() => {}); status(on ? 'Tooltips on.' : 'Tooltips off.'); }
 export function setScheme(id, quiet = false) {
+  id = SCHEME_ALIASES[id] || id;
+  if (!SCHEMES.some(s => s[0] === id)) id = 'mono';
   scheme = id;
   document.documentElement.dataset.scheme = id;
   viewer?.setScheme?.(id);
@@ -223,7 +229,16 @@ export async function importPicture(file) {
   try {
     status(`${file.name}: extruding...`);
     const r = await pool.call('kern', { type: 'extrude', rings, height: o.height });
-    const blob = doc.addBlob(r.tris);
+    const t = r.tris.slice();
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity;
+    for (let i = 0; i < t.length; i += 3) {
+      if (t[i] < x0) x0 = t[i]; if (t[i] > x1) x1 = t[i];
+      if (t[i + 1] < y0) y0 = t[i + 1]; if (t[i + 1] > y1) y1 = t[i + 1];
+      if (t[i + 2] < z0) z0 = t[i + 2];
+    }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    for (let i = 0; i < t.length; i += 3) { t[i] -= cx; t[i + 1] -= cy; t[i + 2] -= z0; }
+    const blob = doc.addBlob(t);
     const id = doc.add({ kind: 'mesh', blob, name: uniqueName(file.name.replace(/\.[^.]+$/, '')), xform: defaultSpot() }, `Trace ${file.name}`);
     setSel([id]);
     status(`Traced ${file.name}: ${traced.loops.length} outlines, ${mm(o.width)} mm wide, ${mm(o.height)} mm high.`);
@@ -257,8 +272,15 @@ export const THEME_ROLES = [
   ['view.inside', 'Inside of a cut'],
   ['view.guide', 'Guide lines on the plate'],
 ];
-export const VIEW_DEFAULT = { bg: '#0a0a0a', plate: '#111411', grid: '#333333', gridMajor: '#555555' };
-export const SCHEME_VIEW = { green: { select: '#7dcf7d', inside: '#2d5a2d', guide: '#3d7a3d' }, blue: { select: '#8cc4ff', inside: '#1f3d66', guide: '#2f5f99' }, mono: { select: '#ffffff', inside: '#3a3a3a', guide: '#6a6a6a' } };
+export const VIEW_DEFAULT = { bg: '#0a0a0a', plate: '#141414', grid: '#454545', gridMajor: '#7a7a7a' };
+export const SCHEME_VIEW = {
+  mono:   { bg: '#0a0a0a', plate: '#141414', grid: '#454545', gridMajor: '#7a7a7a', select: '#ffffff', inside: '#484848', guide: '#8a8a8a', fault: '#ffe066' },
+  yellow: { bg: '#080a10', plate: '#141924', grid: '#4a5775', gridMajor: '#8599c2', select: '#b8f8ff', inside: '#185466', guide: '#d49bff', fault: '#ff85c0' },
+  protan: { bg: '#090c10', plate: '#141a22', grid: '#435063', gridMajor: '#7c92b0', select: '#b3e2ff', inside: '#1c4d73', guide: '#56b4e9', fault: '#ffd166' },
+  deutan: { bg: '#090b10', plate: '#141924', grid: '#445066', gridMajor: '#7d91b5', select: '#c4dcff', inside: '#1f4478', guide: '#4d8eff', fault: '#ffe066' },
+  tritan: { bg: '#0b0a0e', plate: '#17151c', grid: '#4d4859', gridMajor: '#8a829c', select: '#aef7ee', inside: '#175452', guide: '#2dd4bf', fault: '#ff7a93' },
+  green:  { bg: '#0a0a0a', plate: '#131713', grid: '#3c4a3c', gridMajor: '#698069', select: '#7dcf7d', inside: '#2d5a2d', guide: '#4f964f', fault: '#ffe066' },
+};
 export let customTheme = null;   // {colors: {role: '#rrggbb'}} while a built theme is on
 export let themeSaveTimer = 0;
 export function themeNow() {
@@ -511,8 +533,8 @@ document.addEventListener('pointerover', e => {
 });
 document.addEventListener('pointerdown', () => { clearTimeout(tipTimer); tipBox.style.display = 'none'; });
 folders.recall('tips').then(v => { if (v) tipsOn = true; });
-// the remembered scheme, else the default (High contrast); the view gets it either way
-folders.recall('scheme').then(v => setScheme(SCHEMES.some(s => s[0] === v) ? v : scheme, true), () => setScheme(scheme, true));
+// the remembered scheme, else the default (Monochrome); aliases map legacy names
+folders.recall('scheme').then(v => setScheme(SCHEME_ALIASES[v] || (SCHEMES.some(s => s[0] === v) ? v : scheme), true), () => setScheme(scheme, true));
 }
 
 export function start2() {

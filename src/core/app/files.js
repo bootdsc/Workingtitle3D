@@ -310,8 +310,14 @@ export async function importFiles(files) {
         r = await pool.call('io', { type: 'load', name: file.name, tris: s.tris }, [s.tris.buffer]);
       } else r = await pool.call('io', { type: 'load', name: file.name, buf }, [buf]);
       const open = r.report.watertight ? '' : (() => { const f = r.fixes || {}; return ` Not fully closed (${describe(r.report).replace(/^not closed: /, '')}${f.shells ? `; ${f.shells} pieces, ${f.droppedShells || 0} will not close` : ''}). It still works; Repair in its options closes it.`; })();
-      const blob = doc.addBlob(r.tris);
-      const b = localBounds(r.tris);
+      const b0 = localBounds(r.tris);
+      // center imported meshes in their own local frame (X/Y middle at 0, bottom Z at 0) so
+      // rotation, mirroring, scaling and handles always work about the true center
+      const cx0 = (b0.lo[0] + b0.hi[0]) / 2, cy0 = (b0.lo[1] + b0.hi[1]) / 2, z0 = b0.lo[2];
+      const tris = r.tris.slice();
+      for (let i = 0; i < tris.length; i += 3) { tris[i] -= cx0; tris[i + 1] -= cy0; tris[i + 2] -= z0; }
+      const blob = doc.addBlob(tris);
+      const b = localBounds(tris);
       // out of the way: its corner nearest the middle at 100 mm left and 100 mm back (as the
       // view sees the plate), on the lattice; the model runs on left and back from there
       const ax = viewer.screenAxes(new Vector3(0, 0, 0));

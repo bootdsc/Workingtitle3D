@@ -314,8 +314,13 @@ export function finishPiece(closed) {
 /** A finished piece as a part; Path stays open for the next. */
 export function commitPiece(pts2, closed) {
   const d = drawing;
-  // the part's middle is the middle of its points; the points are kept from there
-  const c = pts2.reduce((s, q) => [s[0] + q[0] / pts2.length, s[1] + q[1] / pts2.length], [0, 0]);
+  // the part's middle is its bounding-box midpoint (not vertex average, which skews toward arcs)
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const [qx, qy] of pts2) {
+    if (qx < x0) x0 = qx; if (qx > x1) x1 = qx;
+    if (qy < y0) y0 = qy; if (qy > y1) y1 = qy;
+  }
+  const c = [(x0 + x1) / 2, (y0 + y1) / 2];
   const pts = pts2.map(q => [+(q[0] - c[0]).toFixed(6), +(q[1] - c[1]).toFixed(6)]);
   const at = fromPlane(d.plane, c);
   const id = doc.add({ kind: 'path', params: { pts, width: pathSet.width, h: pathSet.h, closed, fill: 'line', sides: 32 },

@@ -153,6 +153,15 @@ const asLeft = (c, id) => {
 export function undo() {
   const want = new Set(sel);
   if (!want.size) { docUndo(); return; }
+  // if the very last history step purely created the currently selected part(s), undo it directly
+  // so Add A -> Add B -> Ctrl+Z -> Ctrl+Z removes B then A cleanly without leaving an orphaned rewind
+  if (!rewound.length && doc.at > 0) {
+    const tip = doc.history[doc.at - 1];
+    if (!tip.rewind && tip.touched.length === want.size && tip.touched.every(id => !tip.before[id] && want.has(id))) {
+      docUndo();
+      return;
+    }
+  }
   cancelStep();
   viewer.setNested([]);
   const done = new Set(rewound.flatMap(r => r.steps.flatMap(s => s.ids.map(id => `${s.i}:${id}`))));
@@ -198,7 +207,20 @@ export function undo() {
 }
 export function redo() {
   const want = new Set(sel);
-  if (!want.size) { docRedo(); return; }
+  if (!want.size) {
+    if (doc.at < doc.history.length) { docRedo(); return; }
+    if (rewound.length) {
+      const r = rewound.pop();
+      const ids = r.steps.flatMap(s => s.ids);
+      const labels = [...new Set(r.steps.map(s => doc.history[s.i].label))];
+      setStates(`Step forward: "${labels.join('", "')}" again`, r.steps.flatMap(s => s.ids.map(id => [id, doc.history[s.i].after[id]])));
+      setSel(ids.filter(id => doc.top(id)));
+      status(`Stepped forward: "${labels.join('", "')}" again.`);
+      return;
+    }
+    docRedo();
+    return;
+  }
   cancelStep();
   for (let k = rewound.length - 1; k >= 0; k--) {
     const r = rewound[k], ids = r.steps.flatMap(s => s.ids);

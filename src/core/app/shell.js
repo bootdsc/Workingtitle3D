@@ -4,6 +4,7 @@ import * as ui from '../ui.js';
 import * as folders from '../folders.js';
 import { gridPop, keyStrip, keyStripOn, keysCard, menubar, path3dOn, set_keyStripOn, set_path3dOn } from './commands.js';
 import { pickProjectFolder } from './files.js';
+import { doc, setSel } from './docsync.js';
 import { renderInspector } from './inspector.js';
 import { addShape, renderParts } from './parts.js';
 import { drawing, pathFly, placePathFly, renderPathFly, startPath, stopPath } from './path.js';
@@ -99,6 +100,13 @@ export function setKeysTab(on) {
   keysTabBtn.style.display = on ? '' : 'none';
   folders.remember('keystab', on).catch(() => {});
   if (on) showTab('keys'); else if (curTab === 'keys') showTab('shapes');
+}
+export let panelScaleOn = false;   // View > Scale (%) in panel: hidden by default to declutter Transform, never removed
+export function setPanelScale(on) {
+  panelScaleOn = !!on;
+  folders.remember('panelscale', panelScaleOn).catch(() => {});
+  renderInspector();
+  status(panelScaleOn ? 'Scale (%) shown in the right-hand panel.' : 'Scale (%) hidden (redisplay under View > Scale (%) in panel).');
 }
 export let tabJustSet = false;
 export function showTab(v) {
@@ -208,10 +216,13 @@ pathBtn = button('Path', () => { if (drawing) { stopPath(); status('Path closed.
 // every shape in the shared table (src/core/shapes.js), then Path
 const SHAPE_TIPS = { thread: 'Add a threaded rod (metric, with print clearance); tick For a hole to cut a thread into a part',
   bolt: 'Add a hex bolt, head down on the plate (metric, with print clearance)', nut: 'Add a hex nut (metric, with print clearance)' };
-shapeGrid = h('div', { class: 'shapes' }, ...Object.keys(SHAPES).map(k => {
-  const b = button(k[0].toUpperCase() + k.slice(1), () => addShape(k), { title: SHAPE_TIPS[k] || `Add a ${k} on the plate` });
-  return b;
-}), pathBtn);
+// logical 3-column shape grid: basic solids, angled/hollow, curves/paths, hardware, text
+const SHAPE_ORDER = ['box', 'cylinder', 'sphere', 'cone', 'wedge', 'tube', 'torus', 'fillet', 'path', 'bolt', 'nut', 'thread', 'text'];
+const orderedShapes = [...SHAPE_ORDER.filter(k => k === 'path' || k in SHAPES), ...Object.keys(SHAPES).filter(k => !SHAPE_ORDER.includes(k))];
+shapeGrid = h('div', { class: 'shapes' }, ...orderedShapes.map(k => {
+  if (k === 'path') return pathBtn;
+  return button(k[0].toUpperCase() + k.slice(1), () => addShape(k), { title: SHAPE_TIPS[k] || `Add a ${k} on the plate` });
+}));
 stepCard = h('div');
 inspector = h('div', { class: 'inspector', style: 'display:none' });
 }
@@ -229,10 +240,12 @@ partOpts = h('div', { class: 'card shapeopts', style: 'display:none' });
 // the part's options below start at the same place on both tabs and never move between them.
 // The large list beside the panel opens only from its button (or Parts pressed again).
 partPanelList = h('div', { class: 'parts', role: 'listbox', 'aria-label': 'Parts', 'aria-multiselectable': 'true' });
-partFlyBtn = button('Large list', () => openPartList(!partFlyOpen), { small: true, title: 'Open the parts list beside the panel, over the view (Parts tab pressed again does the same)' });
+const partAllBtn = button('All', () => setSel(doc.parts.filter(p => !p.hidden).map(p => p.id)), { small: true, title: 'Select every shown part (Ctrl+A)' });
+const partNoneBtn = button('None', () => setSel([]), { small: true, title: 'Select nothing (Esc)' });
+partFlyBtn = button('Large list', () => openPartList(!partFlyOpen), { small: true, title: 'Open the parts list beside the panel, over the view' });
 partFlyBtn.setAttribute('aria-pressed', 'false');
 partsHead = h('span', {}, 'Parts');
-partsHint = h('div', { class: 'card topslot partslot' }, h('h3', {}, partsHead, h('span', { class: 'grow' }), partFlyBtn), partPanelList);
+partsHint = h('div', { class: 'card topslot partslot' }, h('h3', {}, partsHead, h('span', { class: 'grow' }), partAllBtn, partNoneBtn, partFlyBtn), partPanelList);
 shapesCard = card('Shapes', shapeGrid);
 shapesCard.classList.add('topslot');
 // the parts slot takes the shapes card's height (measured while Shape tools shows)
@@ -246,6 +259,7 @@ keysTabBtn.style.display = 'none';
 folders.recall('keystab').then(v => { if (v) { keysTab = true; keysTabBtn.style.display = ''; } });
 folders.recall('path3d').then(v => { if (v) { set_path3dOn(true); if (drawing) renderPathFly(); renderInspector(); panes.keys.replaceChildren(keysCard()); } }).catch(() => {});
 folders.recall('keystrip').then(v => { if (v) { set_keyStripOn(true); keyStrip.style.display = ''; } }).catch(() => {});
+folders.recall('panelscale').then(v => { if (v) { panelScaleOn = true; renderInspector(); } }).catch(() => {});
 tabs.classList.add('tabs');
 tabs.addEventListener('click', e => {
   if (app.classList.contains('folded')) fold.click();

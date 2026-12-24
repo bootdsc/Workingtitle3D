@@ -107,17 +107,51 @@ export function worldBox(p, xform = p.xform) {
   return b;
 }
 
-/** The part's xform with new rotations, turned about its own middle so it stays where it is. */
-export function rotated(p, rot) {
+/** The part's xform with new rotations, turned about its true world bounding-box center so it stays
+ *  where it is. When the part rested on the Z = 0 plate (or turning an elevated part would push its
+ *  bottom under Z = 0), its lowest point rebases cleanly onto Z = 0 unless keepZ is set. */
+export function rotated(p, rot, { keepZ = false } = {}) {
   const m = meshes.get(p.id);
-  const nx = { ...p.xform, rot };
+  const nx = { ...p.xform, rot: rot.map(v => { const g = +(+v).toFixed(4); return Object.is(g, -0) ? 0 : g; }) };
   if (!m) return nx;
-  const lb = localBounds(m.tris);
-  const c = new Vector3((lb.lo[0] + lb.hi[0]) / 2, (lb.lo[1] + lb.hi[1]) / 2, (lb.lo[2] + lb.hi[2]) / 2);
-  const before = c.clone().applyMatrix4(matrix(p.xform));
-  const after = c.clone().applyMatrix4(matrix({ ...nx, pos: [0, 0, 0] }));
-  nx.pos = [before.x - after.x, before.y - after.y, before.z - after.z].map(v => +v.toFixed(6));
+  const wb0 = worldBox(p, p.xform);
+  const wb1 = worldBox(p, { ...nx, pos: [0, 0, 0] });
+  if (!wb0 || !wb1) return nx;
+  const c0 = wb0.getCenter(new Vector3());
+  const c1 = wb1.getCenter(new Vector3());
+  let pz = c0.z - c1.z;
+  if (!keepZ) {
+    const onPlate = Math.abs(wb0.min.z) < 0.01;
+    const dipsUnder = wb0.min.z >= -0.01 && pz + wb1.min.z < 0;
+    if (onPlate || dipsUnder) pz = -wb1.min.z;
+  }
+  nx.pos = [c0.x - c1.x, c0.y - c1.y, pz].map(v => +v.toFixed(6));
   return snapped(p, nx);
+}
+
+/** The part's xform with new scale values, anchored at its world center (X, Y) and bottom (Z) so
+ *  off-origin groups, imports, and arrays stay in place when scaled. */
+export function scaled(p, nextScale) {
+  const nx = { ...p.xform, scale: nextScale.map(v => +(+v).toFixed(6)) };
+  const wb0 = worldBox(p, p.xform);
+  const wb1 = worldBox(p, { ...nx, pos: [0, 0, 0] });
+  if (!wb0 || !wb1) return nx;
+  const c0 = wb0.getCenter(new Vector3());
+  const c1 = wb1.getCenter(new Vector3());
+  nx.pos = [c0.x - c1.x, c0.y - c1.y, wb0.min.z - wb1.min.z].map(v => +v.toFixed(6));
+  return snapped(p, nx);
+}
+
+/** The part mirrored in place on world axis (0 = X, 1 = Y, 2 = Z), keeping its world (Center X,
+ *  Center Y, Bottom Z) stationary instead of flipping across the origin or under the plate. */
+export function mirrored(p, axis) {
+  const rot = p.xform.rot || [0, 0, 0];
+  let scale = [...p.xform.scale];
+  // for a rotated part, pick its local axis most aligned with the requested world axis
+  const R = matrix({ pos: [0, 0, 0], rot, scale: [1, 1, 1] }).elements;
+  const localAxis = [0, 1, 2].reduce((best, j) => (Math.abs(R[j * 4 + axis]) > Math.abs(R[best * 4 + axis]) ? j : best), 0);
+  scale[localAxis] *= -1;
+  return scaled(p, scale);
 }
 
 export function localBounds(t) {

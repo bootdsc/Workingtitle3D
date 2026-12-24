@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 if (!process.env.PUPPETEER_DIR || !process.env.CHROME_DIR) { console.log('Set PUPPETEER_DIR and CHROME_DIR.'); process.exit(2); }
 const { default: puppeteer } = await import(pathToFileURL(createRequire(join(process.env.PUPPETEER_DIR, 'package.json')).resolve('puppeteer-core')).href);
-const OUT = join(ROOT, '.tmp', 'newparts');
+const OUT = join(process.env.WT3D_TMP || join(ROOT, '.tmp'), 'newparts');
 const PROFILE = join(OUT, 'chrome');
 const DL = join(OUT, 'dl');
 rmSync(OUT, { recursive: true, force: true });
@@ -125,7 +125,7 @@ try {
 
   // ---- mirror copy: a second part touching the first on the right -----------------------------------
   await addShape('Box');
-  await click('.inspector .btn', 'Mirror copy'); await settle();
+  await click('.inspector .btn', 'Mirror'); await settle();
   ps = await parts();
   step('Mirror copy adds a copy touching it on the right', ps.length === 2 && near(ps[1].lo[0], ps[0].hi[0], 0.01), JSON.stringify(ps.map(p => [p.name, p.lo[0], p.hi[0]])));
   await clear();
