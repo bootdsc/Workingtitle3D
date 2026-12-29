@@ -52,6 +52,21 @@ export class Viewer {
     // Off, each notch aims where the pointer is now, which is how it worked before.
     this.zoomHold = true;
     this.zoomLock = false;
+    this.renderer.xr.cameraAutoUpdate = false;
+    this.renderer.xr.setReferenceSpaceType('viewer');
+    this.xrSupported = false;
+    this.xrActive = false;
+    this.xrSession = null;
+    this.vrLocked = true;
+    this.vrFocusMeters = 0.55;
+    this.onXRChange = null;
+    this.onXRSupport = null;
+    this.onXRFit = null;
+    this._xrLastT = 0;
+    this._xrPrevBtns = new Map();
+    this._xrGrab = null;
+    this._xrBaseHeadQuat = null;
+    this._preXrBg = null;
     let heldPoint = null, heldAt = 0, heldXY = null;
     dom.addEventListener('wheel', e => {
       e.preventDefault();
@@ -437,6 +452,7 @@ export class Viewer {
    *  the eyes' 63 mm: the view is often a few cm from a part, and 63 mm there saw it from 30 degrees
    *  either side, too far apart to fuse. */
   drawFrame() {
+    if (this.xrActive) return;
     if (!this.stereo) { this.renderer.render(this.scene, this.camera); this.drawOutline(); return; }
     const main = this.camera, R = (this.eyeR ||= new THREE.PerspectiveCamera());
     R.copy(main, false);   // (place and lens only, never children)
@@ -452,6 +468,339 @@ export class Viewer {
         if (out) this.stereo.copy(this.renderer.domElement);
       }
     } finally { this.camera = main; }
+  }
+
+  /** Probe whether this browser supports WebXR immersive-vr sessions. */
+  async probeXR() {
+    let ok = false;
+    try { ok = !!(navigator.xr?.isSessionSupported && await navigator.xr.isSessionSupported('immersive-vr')); } catch { ok = false; }
+    this.xrSupported = ok;
+    this.onXRSupport?.(ok);
+    return ok;
+  }
+
+  /** Enter locked WebXR stereoscopic 3D using the 'viewer' reference space (no boundary prompt,
+   *  no head-tracking jump when vrLocked is true). Call directly from a user click handler. */
+  enterVR() {
+    if (this.xrActive) return Promise.resolve({ ok: true });
+    if (!navigator.xr?.requestSession) {
+      const why = !window.isSecureContext
+        ? 'WebXR VR mode needs HTTPS or localhost (not a local file:// page). Open the hosted HTTPS site in your VR browser to use VR 3D.'
+        : 'This browser does not offer WebXR VR headsets. Use View > Stereo (Side-by-side) for phone goggles or SBS monitors.';
+      return Promise.resolve({ ok: false, why });
+    }
+    let req;
+    try {
+      req = navigator.xr.requestSession('immersive-vr');
+    } catch (e) {
+      return Promise.resolve({ ok: false, why: e?.message || 'Could not start VR 3D session.' });
+    }
+    return req.then(async session => {
+      this._preXrBg = this.scene.background;
+      this.scene.background = new THREE.Color(this.bgColor);
+      this.xrSession = session;
+      this.xrActive = true;
+      this._xrLastT = 0;
+      this._xrPrevBtns.clear();
+      this._xrGrab = null;
+      this._xrBaseHeadQuat = null;
+      this.renderer.xr.enabled = true;
+      this.renderer.xr.cameraAutoUpdate = false;
+      this.renderer.xr.setReferenceSpaceType('viewer');
+      const onEnd = () => {
+        session.removeEventListener('end', onEnd);
+        if (this.xrSession !== session) return;
+        this.renderer.xr.setAnimationLoop(null);
+        this.renderer.xr.enabled = false;
+        this.xrSession = null;
+        this.xrActive = false;
+        this._xrGrab = null;
+        this._xrBaseHeadQuat = null;
+        this.scene.background = this._preXrBg;
+        this._preXrBg = null;
+        this.resize();
+        this.request();
+        this.onXRChange?.(false);
+      };
+      session.addEventListener('end', onEnd);
+      this.renderer.xr.setAnimationLoop((t, frame) => this.drawXRFrame(t, frame));
+      try {
+        await this.renderer.xr.setSession(session);
+      } catch (e) {
+        onEnd();
+        try { await session.end(); } catch { /* already ended */ }
+        return { ok: false, why: e?.message || 'Failed to attach WebXR session.' };
+      }
+      this.xrSupported = true;
+      this.onXRChange?.(true);
+      return { ok: true };
+    }).catch(e => {
+      const msg = e?.message || '';
+      if (/not supported|unavailable/i.test(msg)) {
+        return { ok: false, why: !window.isSecureContext
+          ? 'WebXR VR mode needs HTTPS or localhost (not a local file:// page). Open the hosted HTTPS site in your VR browser to use VR 3D.'
+          : 'This browser does not offer WebXR VR headsets. Use View > Stereo (Side-by-side) for phone goggles or SBS monitors.' };
+      }
+      return { ok: false, why: msg || 'VR 3D session was declined or unavailable.' };
+    });
+  }
+
+  async exitVR() {
+    if (!this.xrSession) return;
+    try { await this.xrSession.end(); } catch { /* already ended */ }
+  }
+
+  /** Apply VR controller thumbstick & trigger input to orbit/pan/zoom the locked CAD camera. */
+  stepXRInput(frame, dt) {
+    const sources = this.xrSession?.inputSources;
+    if (!sources || !sources.length) { this._xrGrab = null; return; }
+    const refSpace = this.renderer.xr.getReferenceSpace();
+    const dead = v => Math.abs(v) < 0.15 ? 0 : (v - Math.sign(v) * 0.15) / 0.85;
+    let moved = false;
+    let activeGrab = null;
+    for (let i = 0; i < sources.length; i++) {
+      const src = sources[i];
+      const gp = src.gamepad;
+      const key = `${src.handedness || 'n'}:${i}`;
+      const prev = this._xrPrevBtns.get(key) || [];
+      if (gp) {
+        const down = gp.buttons.map(b => !!b?.pressed);
+        const edge = idx => down[idx] && !prev[idx];
+        if (edge(5)) { this.exitVR(); return; }
+        if (edge(4)) { if (this.onXRFit) this.onXRFit(); else this.view(null, [...this.selected]); moved = true; }
+        if (edge(3)) { this.viewPlate(); moved = true; }
+        const ax = gp.axes || [];
+        const sx = dead(ax.length >= 4 ? ax[2] : (ax[0] || 0));
+        const sy = dead(ax.length >= 4 ? ax[3] : (ax[1] || 0));
+        const panZoom = src.handedness === 'left' || down[1];
+        if (sx || sy) {
+          if (panZoom) {
+            if (sy) {
+              if (this.zoomLock) this.recenterOnPlate();
+              const v = this.camera.position.clone().sub(this.controls.target);
+              let d = v.length();
+              if (d < 1e-3) { v.set(160, -220, 170); d = v.length(); }
+              let d1 = Math.max(0.5, d * Math.exp(sy * 1.6 * dt));
+              if (this.floor && sy < 0 && v.z > 1) d1 = Math.max(d1, d / v.z);
+              this.camera.position.copy(this.controls.target).addScaledVector(v, d1 / d);
+              moved = true;
+            }
+            if (sx) {
+              this.camera.updateMatrixWorld();
+              const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+              const d = Math.max(10, this.camera.position.distanceTo(this.controls.target));
+              const shift = right.multiplyScalar(sx * d * 1.1 * dt);
+              this.camera.position.add(shift);
+              this.controls.target.add(shift);
+              moved = true;
+            }
+          } else {
+            const v = this.camera.position.clone().sub(this.controls.target);
+            const d = Math.max(0.5, v.length());
+            const sph = new THREE.Spherical().setFromVector3(new THREE.Vector3(v.x, v.z, -v.y));
+            sph.theta -= sx * 1.8 * dt;
+            sph.phi = Math.max(0.04, Math.min(Math.PI - 0.04, sph.phi + sy * 1.4 * dt));
+            const out = new THREE.Vector3().setFromSpherical(sph);
+            this.camera.position.copy(this.controls.target).add(new THREE.Vector3(out.x, -out.z, out.y).setLength(d));
+            moved = true;
+          }
+        }
+        if (down[0] && frame && refSpace && (src.gripSpace || src.targetRaySpace)) {
+          const pose = frame.getPose(src.gripSpace || src.targetRaySpace, refSpace);
+          if (pose) {
+            const p = pose.transform.position;
+            const cur = new THREE.Vector3(p.x, p.y, p.z);
+            if (this._xrGrab && this._xrGrab.key === key) {
+              const delta = cur.clone().sub(this._xrGrab.pos);
+              if (panZoom) {
+                this.camera.updateMatrixWorld();
+                const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+                const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+                const d = Math.max(10, this.camera.position.distanceTo(this.controls.target));
+                const shift = right.multiplyScalar(-delta.x * d * 2).addScaledVector(up, -delta.y * d * 2);
+                this.camera.position.add(shift);
+                this.controls.target.add(shift);
+                moved = true;
+              } else if (delta.lengthSq() > 1e-8) {
+                const v = this.camera.position.clone().sub(this.controls.target);
+                const d = Math.max(0.5, v.length());
+                const sph = new THREE.Spherical().setFromVector3(new THREE.Vector3(v.x, v.z, -v.y));
+                sph.theta += delta.x * 4.5;
+                sph.phi = Math.max(0.04, Math.min(Math.PI - 0.04, sph.phi + delta.y * 4.5));
+                const out = new THREE.Vector3().setFromSpherical(sph);
+                this.camera.position.copy(this.controls.target).add(new THREE.Vector3(out.x, -out.z, out.y).setLength(d));
+                moved = true;
+              }
+            }
+            activeGrab = { key, pos: cur };
+          }
+        }
+        this._xrPrevBtns.set(key, down);
+      }
+    }
+    this._xrGrab = activeGrab;
+    if (moved) this.controls.update();
+  }
+
+  /** Sync Three.js WebXR left/right eye cameras to the locked CAD camera using true VR lens
+   *  projection axes adapted to the millimeter scene's near/far range and comfortable stereo depth. */
+  syncXRCameras(frame) {
+    this.camera.updateMatrixWorld(true);
+    const xrCam = this.renderer.xr.getCamera();
+    const subCams = xrCam.cameras;
+    if (!subCams?.length) return;
+    let ipdMeters = 0.063;
+    if (subCams.length >= 2) {
+      const m = subCams[0].position.distanceTo(subCams[1].position);
+      if (m >= 0.01 && m <= 0.12) ipdMeters = m;
+    }
+    const d = Math.max(0.5, this.camera.position.distanceTo(this.controls.target));
+    const focusM = Math.max(0.15, this.vrFocusMeters || 0.55);
+    const baseline = d * (ipdMeters / focusM);
+
+    let basePos = this.camera.position.clone();
+    let baseQuat = this.camera.quaternion.clone();
+    if (this.vrLocked === false && frame) {
+      const refSpace = this.renderer.xr.getReferenceSpace();
+      const pose = refSpace && frame.getViewerPose(refSpace);
+      if (pose) {
+        const o = pose.transform.orientation;
+        const q = new THREE.Quaternion(o.x, o.y, o.z, o.w);
+        if (!this._xrBaseHeadQuat) this._xrBaseHeadQuat = q.clone();
+        const deltaQ = this._xrBaseHeadQuat.clone().invert().multiply(q);
+        const offset = this.camera.position.clone().sub(this.controls.target).applyQuaternion(deltaQ);
+        basePos = this.controls.target.clone().add(offset);
+        baseQuat = baseQuat.multiply(deltaQ);
+      }
+    }
+
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(baseQuat).normalize();
+    const avgX = subCams.reduce((s, c) => s + c.position.x, 0) / subCams.length;
+    const near = this.camera.near, far = this.camera.far;
+    for (let i = 0; i < subCams.length; i++) {
+      const sc = subCams[i];
+      let sign = 0;
+      if (subCams.length >= 2) {
+        const dx = sc.position.x - avgX;
+        sign = Math.abs(dx) > 1e-5 ? dx / ipdMeters : (i === 0 ? -0.5 : 0.5);
+      }
+      sc.position.copy(basePos).addScaledVector(right, sign * baseline);
+      sc.quaternion.copy(baseQuat);
+      sc.scale.set(1, 1, 1);
+      sc.matrix.compose(sc.position, sc.quaternion, sc.scale);
+      sc.matrixWorld.copy(sc.matrix);
+      sc.matrixWorldInverse.copy(sc.matrixWorld).invert();
+
+      const pe = sc.projectionMatrix.elements;
+      pe[10] = -(far + near) / (far - near);
+      pe[11] = -1;
+      pe[14] = -(2 * far * near) / (far - near);
+      pe[15] = 0;
+      sc.projectionMatrixInverse.copy(sc.projectionMatrix).invert();
+      sc.near = near;
+      sc.far = far;
+      sc.layers.mask = this.camera.layers.mask;
+    }
+
+    xrCam.position.copy(basePos);
+    xrCam.quaternion.copy(baseQuat);
+    xrCam.scale.set(1, 1, 1);
+    xrCam.matrix.compose(xrCam.position, xrCam.quaternion, xrCam.scale);
+    xrCam.matrixWorld.copy(xrCam.matrix);
+    xrCam.matrixWorldInverse.copy(xrCam.matrixWorld).invert();
+    xrCam.layers.mask = this.camera.layers.mask;
+    xrCam.projectionMatrix.copy(subCams[0].projectionMatrix);
+    if (subCams.length >= 2) {
+      const ue = xrCam.projectionMatrix.elements;
+      const p0 = subCams[0].projectionMatrix.elements, p1 = subCams[1].projectionMatrix.elements;
+      const halfB = 0.5 * baseline;
+      const l0 = near * (p0[8] - 1) / p0[0] - halfB, r0 = near * (p0[8] + 1) / p0[0] - halfB;
+      const l1 = near * (p1[8] - 1) / p1[0] + halfB, r1 = near * (p1[8] + 1) / p1[0] + halfB;
+      const b0 = near * (p0[9] - 1) / p0[5], t0 = near * (p0[9] + 1) / p0[5];
+      const L = Math.min(l0, l1), R = Math.max(r0, r1);
+      xrCam.projectionMatrix.makePerspective(L, R, t0, b0, near, far);
+      ue[10] = -(far + near) / (far - near);
+      ue[14] = -(2 * far * near) / (far - near);
+    }
+    xrCam.projectionMatrixInverse.copy(xrCam.projectionMatrix).invert();
+  }
+
+  /** Render per-eye silhouette outlines onto the active XR render target without disturbing XR camera state. */
+  drawXROutlines() {
+    if (!this.root.visible) return;
+    const shown = [...this.selected].map(id => this.objs.get(id)).filter(o => o && o.group.visible && o.mesh.visible);
+    if (!shown.length) return;
+    const r = this.renderer, prevRT = r.getRenderTarget();
+    if (!prevRT) return;
+    const subCams = r.xr.getCamera().cameras;
+    if (!subCams?.length) return;
+    const clear = r.getClearColor(new THREE.Color()), alpha = r.getClearAlpha();
+    const auto = r.autoClear, prevXR = r.xr.enabled;
+    const prevVp = prevRT.viewport.clone(), prevSc = prevRT.scissor.clone(), prevScTest = prevRT.scissorTest;
+    this.maskMat.clippingPlanes = this.clipOn ? [this.clipPlane] : null;
+    try {
+      r.xr.enabled = false;
+      for (const sc of subCams) {
+        const vp = sc.viewport;
+        const w = Math.max(1, Math.round(vp.z)), h = Math.max(1, Math.round(vp.w));
+        if (this.maskRT.width !== w || this.maskRT.height !== h) this.maskRT.setSize(w, h);
+        this.maskRT.scissorTest = false;
+        this.outlineMat.uniforms.texel.value.set(1 / w, 1 / h);
+        this.outlineMat.uniforms.width.value = 2;
+        const prevMask = sc.layers.mask;
+        r.setRenderTarget(this.maskRT);
+        r.setClearColor(0x000000, 1);
+        r.clear();
+        sc.layers.set(2);
+        this.scene.overrideMaterial = this.maskMat;
+        r.render(this.scene, sc);
+        this.scene.overrideMaterial = null;
+        sc.layers.mask = prevMask;
+
+        r.setRenderTarget(prevRT);
+        r.setClearColor(clear, alpha);
+        r.autoClear = false;
+        r.setViewport(vp.x, vp.y, vp.z, vp.w);
+        r.setScissor(vp.x, vp.y, vp.z, vp.w);
+        r.setScissorTest(true);
+        r.render(this.outlineScene, this.outlineCam);
+      }
+    } finally {
+      this.scene.overrideMaterial = null;
+      r.xr.enabled = prevXR;
+      r.autoClear = auto;
+      r.setClearColor(clear, alpha);
+      prevRT.viewport.copy(prevVp);
+      prevRT.scissor.copy(prevSc);
+      prevRT.scissorTest = prevScTest;
+      r.setRenderTarget(prevRT);
+      r.setScissorTest(false);
+    }
+  }
+
+  /** One WebXR animation frame: update controller input, lock/sync eye cameras, draw stereo view + outlines. */
+  drawXRFrame(time, frame) {
+    if (this.lost || !this.xrActive) return;
+    const dt = this._xrLastT ? Math.min(0.1, (time - this._xrLastT) / 1000) : 0.016;
+    this._xrLastT = time;
+    this.stepXRInput(frame, dt);
+    this.controls.update();
+    if (this.clipOn) this.updateClip();
+    this.updateHandles();
+    const below = this.camera.position.z < 0;
+    if (this.minorLines) {
+      const px = 1 / this.pxAt(this.controls.target);
+      this.minorLines.visible = !below && px >= 8 / 3;
+      this.minorLines.material.opacity = Math.min(1, Math.max(0.15, (px - 8 / 3) / (8 - 8 / 3)));
+    }
+    if (this.fine) this.fine.visible = !below && this.pxAt(this.controls.target) <= 1 / 40;
+    this.updateGuides();
+    this.updateDepthRange();
+    this.updateInside();
+    this.aimLight();
+    this.syncXRCameras(frame);
+    this.renderer.render(this.scene, this.camera);
+    this.drawXROutlines();
   }
 
   /** Near and far follow the camera, so zooming out never cuts the model off at the back and
@@ -1326,6 +1675,7 @@ export class Viewer {
     const p = TABLE[id === 'blue' ? 'deutan' : id] || TABLE.mono;
     this.bgColor = new THREE.Color(p.bg).getHex();
     if (!this.bgImage) this.renderer.setClearColor(this.bgColor, 1);
+    if (this.xrActive) this.scene.background = new THREE.Color(this.bgColor);
     this.plateColors = { plate: p.plate, grid: p.grid, gridMajor: p.gridMajor };
     if (this.plateSpec) this.setPlate(this.plateSpec);
     this.guideColor = new THREE.Color(p.guide).getHex();
@@ -1347,7 +1697,7 @@ export class Viewer {
 
   /** Theme colors for the view (hex strings), from the theme builder. Any left out keep theirs. */
   setViewColors(c) {
-    if (c.bg) { this.bgColor = new THREE.Color(c.bg).getHex(); if (!this.bgImage) this.renderer.setClearColor(this.bgColor, 1); }
+    if (c.bg) { this.bgColor = new THREE.Color(c.bg).getHex(); if (!this.bgImage) this.renderer.setClearColor(this.bgColor, 1); if (this.xrActive) this.scene.background = new THREE.Color(this.bgColor); }
     if (c.select) { this.mats.edgeSel.color.set(c.select); this.mats.pick.color.set(c.select); this.outlineMat.uniforms.color.value.set(c.select); this.hot.color.set(c.select); }
     if (c.inside) { this.mats.inside.color.set(c.inside); this.mats.pickDim.color.set(c.inside); for (const o of this.objs.values()) o.insideMat?.color.set(c.inside); }
     if (c.guide) { this.guideColor = new THREE.Color(c.guide).getHex(); this.mats.guide?.color.set(c.guide); }

@@ -400,7 +400,7 @@ try {
   });
   step('Left view icons, move steps, cut bar and footer remain untouched',
     leftBottom.tlLeft === 6 && leftBottom.blLeft === 6 && leftBottom.cbLeft === 6 &&
-    leftBottom.viewBtns === 10 && leftBottom.moveSteps === 8,
+    leftBottom.viewBtns === 11 && leftBottom.moveSteps === 8,
     JSON.stringify(leftBottom));
 
   const zlDims = await page.evaluate(() => {

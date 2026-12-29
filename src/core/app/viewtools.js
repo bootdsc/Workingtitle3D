@@ -100,9 +100,100 @@ export const BRING_ICON = '<svg viewBox="0 0 24 24" width="28" height="28" fill=
 // beside Front: the turn rings on or off, the same switch as the panel's Turn rings button
 export const RINGS_ICON = '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><ellipse cx="12" cy="12" rx="9" ry="3.6"/><ellipse cx="12" cy="12" rx="3.6" ry="9"/><path d="M19 9.9 21.4 12 19 14.1" stroke-width="1.6"/></svg>';
 export const ZOOM_LOCK_ICON = '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="6.5"/><path d="M12 2.5V7.5M12 16.5V21.5M2.5 12H7.5M16.5 12H21.5"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/></svg>';
+export const VR_ICON = '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="7" width="19" height="10" rx="2.5"/><path d="M9.5 17l1.8-2.6a.9.9 0 0 1 1.4 0L14.5 17"/><circle cx="8" cy="11.5" r="2"/><circle cx="16" cy="11.5" r="2"/></svg>';
 export let ringsIcon;
 export let zoomLock = false;
 export let zoomLockIcon;
+export let vrIcon;
+export let vrMenu;
+export let vrMenuOpen = false;
+const VR_MODES = [
+  ['2d', 'Standard 2D', 'Normal single-screen 3D view'],
+  ['stereo', 'Stereoscopic', 'Side-by-side split view for phone goggles or 3D displays'],
+  ['webxr', 'WebXR', 'Locked full-lens stereoscopic 3D in a VR headset browser (no head tracking)'],
+];
+export function curDisplayMode() {
+  if (viewer?.xrActive) return 'webxr';
+  if (stereo?.on) return 'stereo';
+  return '2d';
+}
+function paintVR() {
+  if (!vrIcon) return;
+  const mode = curDisplayMode();
+  const label = VR_MODES.find(m => m[0] === mode)?.[1] || 'Standard 2D';
+  vrIcon.classList.toggle('on', mode !== '2d');
+  vrIcon.setAttribute('aria-expanded', String(vrMenuOpen));
+  vrIcon.title = `3D display mode (${label})`;
+}
+function applyVRPrefs() {
+  if (!viewer || !stereo) return;
+  viewer.vrLocked = stereo.set.vrLocked !== false;
+  viewer.vrFocusMeters = Math.max(0.15, +(stereo.set.vrDepth || 0.55));
+}
+export function openVRMenu(on = !vrMenuOpen, refocus = false) {
+  if (!vrMenu || !vrIcon) return;
+  vrMenuOpen = !!on;
+  if (!vrMenuOpen) {
+    vrMenu.style.display = 'none';
+    paintVR();
+    if (refocus && vrIcon.isConnected) vrIcon.focus();
+    return;
+  }
+  const cur = curDisplayMode();
+  vrMenu.replaceChildren(...VR_MODES.map(([id, label, tip]) => {
+    const active = cur === id;
+    const b = h('button', { type: 'button', class: 'mitem', role: 'menuitemradio', 'aria-checked': String(active), title: tip,
+      onclick: e => { e.stopPropagation(); setDisplayMode(id); } },
+      h('span', { class: 'mtick' }, active ? '\u2713' : ''),
+      h('span', { class: 'mlabel' }, label),
+      h('span', { class: 'mkey' }, ''));
+    return b;
+  }));
+  vrMenu.style.display = 'block';
+  const vr = view.getBoundingClientRect(), br = vrIcon.getBoundingClientRect();
+  const mw = vrMenu.offsetWidth || 168, mh = vrMenu.offsetHeight || 96;
+  const left = Math.max(6, Math.min(vr.width - mw - 6, br.right - vr.left + 6));
+  const top = Math.max(6, Math.min(vr.height - mh - 6, br.top - vr.top));
+  vrMenu.style.left = `${Math.round(left)}px`;
+  vrMenu.style.top = `${Math.round(top)}px`;
+  paintVR();
+  vrMenu.querySelector('.mitem[aria-checked="true"]')?.focus();
+}
+function startVR() {
+  if (!viewer) return;
+  if (viewer.xrActive) { paintVR(); return; }
+  if (stereo.on) stereo.enable(false);
+  applyVRPrefs();
+  status('Starting VR 3D view...');
+  viewer.enterVR().then(res => {
+    paintVR();
+    if (res.ok) {
+      status(viewer.vrLocked
+        ? 'VR 3D on (view locked, no head tracking). Right stick orbits, left stick pans/zooms, B/Y or Esc exits.'
+        : 'VR 3D on (head look-around enabled). Right stick orbits, left stick pans/zooms, B/Y or Esc exits.');
+    } else {
+      status(res.why || 'Could not start VR 3D view.', true);
+    }
+  });
+}
+export function setDisplayMode(mode) {
+  openVRMenu(false);
+  if (mode === 'webxr') { startVR(); return; }
+  if (mode === 'stereo') {
+    if (viewer?.xrActive) viewer.exitVR();
+    if (!stereo.on) stereo.enable(true);
+    paintVR();
+    status(`Stereoscopic on: side-by-side at ${STEREO_SCALES.find(s => s[0] === stereo.set.scale)[0]} scale. View > Stereo settings to adjust.`);
+    return;
+  }
+  if (viewer?.xrActive) viewer.exitVR();
+  if (stereo.on) stereo.enable(false);
+  paintVR();
+  status('Standard 2D view.');
+}
+export function toggleVR() {
+  setDisplayMode(viewer?.xrActive ? '2d' : 'webxr');
+}
 const ZOOM_LOCK_TIP = 'Page center zoom lock: when on, zooming in or out always recenters on the build plate';
 function paintZoomLock() {
   if (!zoomLockIcon) return;
@@ -191,16 +282,31 @@ export function measureClick(e) {
 export let viewer;
 export let stereo;
 export function setStereo(on) {
-  stereo.enable(on);
-  status(on ? `Stereo on: windows at ${STEREO_SCALES.find(s => s[0] === stereo.set.scale)[0]} scale. View > Stereo settings to change it.` : 'Stereo off.');
+  setDisplayMode(on ? 'stereo' : '2d');
 }
 export function showStereoPop() {
-  const save = () => { folders.remember('stereo', stereo.set).catch(() => {}); if (stereo.on) stereo.layout(); };
+  stereo.set = { scale: '1', eyeSep: 63, mode: 'auto', vrLocked: true, vrDepth: '0.55', ...stereo.set };
+  const save = () => { applyVRPrefs(); folders.remember('stereo', stereo.set).catch(() => {}); if (stereo.on) stereo.layout(); };
+  const fsOn = !!document.fullscreenElement;
   gridPop.style.display = '';
-  gridPop.replaceChildren(h('h3', {}, 'Stereo'),
-    ui.tip(h('div', { class: 'sub' }, 'Scale windows'), 'Whole fractions of half the screen, in device pixels: the picture is drawn at exactly that size'),
+  gridPop.replaceChildren(h('h3', {}, 'Stereo & VR'),
+    ui.tip(h('div', { class: 'sub' }, 'Mode'), 'Auto uses WebXR VR in headset browsers and side-by-side split on desktop/phone goggles'),
+    seg([['auto', 'Auto'], ['vr', 'VR headset'], ['sbs', 'Side-by-side']], stereo.set.mode, v => { stereo.set.mode = v; save(); }),
+    ui.tip(h('div', { class: 'sub' }, 'VR stereo depth'), 'Comfort scale of eye separation in WebXR VR'),
+    seg([['0.9', 'Subtle'], ['0.55', 'Natural'], ['0.35', 'Deep']], String(stereo.set.vrDepth), v => { stereo.set.vrDepth = v; save(); }),
+    ui.tip(ui.check('Lock view in VR (no head tracking)', stereo.set.vrLocked !== false, v => { stereo.set.vrLocked = v; save(); }),
+      'When checked, moving your head never moves or jumps the 3D view'),
+    ui.tip(h('div', { class: 'sub' }, 'Scale windows (side-by-side)'), 'Whole fractions of half the screen, in device pixels: the picture is drawn at exactly that size'),
     seg(STEREO_SCALES.map(([k]) => [k, k]), stereo.set.scale, v => { stereo.set.scale = v; save(); }),
-    h('div', { class: 'row' }, button(stereo.on ? 'Stereo off' : 'Stereo on', () => { setStereo(!stereo.on); showStereoPop(); }, { small: true }), button('Done', () => showGridPop(false), { small: true })));
+    h('div', { class: 'row wrap' },
+      button(viewer.xrActive ? 'Exit VR 3D' : 'Enter VR 3D', () => { toggleVR(); showGridPop(false); }, { small: true }),
+      button(stereo.on ? 'Stereo off' : 'Side-by-side on', () => { if (stereo.on) stereo.enable(false); else { if (viewer.xrActive) viewer.exitVR(); stereo.enable(true); } showStereoPop(); }, { small: true }),
+      button(fsOn ? 'Exit fullscreen' : 'Fullscreen', () => {
+        if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+        else document.documentElement.requestFullscreen?.().catch(() => {});
+        showGridPop(false);
+      }, { small: true }),
+      button('Done', () => showGridPop(false), { small: true })));
 }
 export let lostTimer = 0;
 /** The Rotation heading is the rings' switch: lit while they show, until pressed again. */
@@ -278,6 +384,24 @@ zoomLockIcon = (() => {
   b.innerHTML = ZOOM_LOCK_ICON;
   return b;
 })();
+vrIcon = (() => {
+  const b = h('button', { type: 'button', class: 'viewbtn side r5', 'aria-label': '3D display mode',
+    'aria-haspopup': 'menu', 'aria-expanded': 'false', title: '3D display mode (Standard 2D)',
+    onclick: e => { e.stopPropagation(); openVRMenu(); } });
+  b.innerHTML = VR_ICON;
+  return b;
+})();
+vrMenu = h('div', { class: 'vrmenu', role: 'menu', 'aria-label': '3D display mode', style: 'display:none' });
+vrMenu.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); openVRMenu(false, true); return; }
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault(); e.stopPropagation();
+  const items = [...vrMenu.querySelectorAll('.mitem')], i = items.indexOf(document.activeElement);
+  items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
+});
+document.addEventListener('pointerdown', e => {
+  if (vrMenuOpen && !vrMenu.contains(e.target) && !vrIcon.contains(e.target)) openVRMenu(false);
+});
 views = h('div', { class: 'overlay tl' },
   ...[['iso', 'Fit (F)'], ['top', 'Top'], ['front', 'Front'], ['left', 'Left'], ['right', 'Right'], ['bottom', 'Bottom']].map(([k, l]) => {
     const b = h('button', { type: 'button', class: 'viewbtn', title: l, 'aria-label': l, onclick: () => viewer.view(k, k === 'iso' ? sel : []) });
@@ -286,7 +410,7 @@ views = h('div', { class: 'overlay tl' },
   }),
   (() => { const b = h('button', { type: 'button', class: 'viewbtn side r1', title: 'Plate to the middle: the whole plate in the middle of the view', 'aria-label': 'Plate to the middle', onclick: () => { viewer.viewPlate(); status('The plate is back in the middle of the view.'); } }); b.innerHTML = PLATE_ICON; return b; })(),
   (() => { const b = h('button', { type: 'button', class: 'viewbtn side r2', title: 'Bring in: parts lying wholly off the plate are moved back onto it', 'aria-label': 'Bring parts onto the plate', onclick: () => bringIn() }); b.innerHTML = BRING_ICON; return b; })(),
-  ringsIcon, zoomLockIcon);
+  ringsIcon, zoomLockIcon, vrIcon);
 cutSeg.title = 'Cut the view open along X, Y or Z';
 cut = h('div', { class: 'overlay cutbar' }, cutSeg, cutBox, cutBtn);
 pastBanner = h('div', { class: 'banner', style: 'display:none' });
@@ -306,7 +430,12 @@ folders.recall('zoomlock').then(v => { if (typeof v === 'boolean') setZoomLock(v
 
 // ---- stereo (View > Stereo): for phone goggles and headsets; see stereo.js -------------------------
 stereo = new Stereo(app, viewer);
-folders.recall('stereo').then(v => { if (v && typeof v === 'object') stereo.set = { ...stereo.set, ...v }; }).catch(() => {});
+stereo.set = { scale: '1', eyeSep: 63, mode: 'auto', vrLocked: true, vrDepth: '0.55', ...stereo.set };
+applyVRPrefs();
+viewer.onXRChange = on => { paintVR(); if (!on) status('Standard 2D view.'); };
+viewer.onXRFit = () => viewer.view(null, sel);
+viewer.probeXR();
+folders.recall('stereo').then(v => { if (v && typeof v === 'object') { stereo.set = { ...stereo.set, ...v }; applyVRPrefs(); } }).catch(() => {});
 viewer.onContext = ok => {
   clearTimeout(lostTimer);
   if (ok) { fatal.style.display = 'none'; status('The 3D view is back.'); return; }

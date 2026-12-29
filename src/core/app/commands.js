@@ -15,7 +15,7 @@ import { clearPiece, drawing, eraseLog, eraseUndo, finishPiece, pointBack, rende
 import { closeColors, colorFor, importInput, keysTab, moveStep, panelScaleOn, panes, setKeysTab, setPanelScale, status } from './shell.js';
 import { project } from './state.js';
 import { cancelStep, endScene, sceneStep, startScene, step } from './steps.js';
-import { faultsOn, gridOn, mPts, measureOn, measureText, ringsHeld, rotateOn, setFaults, setMeasure, setStereo, setZoomLock, set_gridOn, set_mPts, set_ringsHeld, showStereoPop, stereo, view, viewer, zoomLock } from './viewtools.js';
+import { faultsOn, gridOn, mPts, measureOn, measureText, openVRMenu, ringsHeld, rotateOn, setFaults, setMeasure, setStereo, setZoomLock, set_gridOn, set_mPts, set_ringsHeld, showStereoPop, stereo, toggleVR, view, viewer, vrMenuOpen, zoomLock } from './viewtools.js';
 import { cancelWrap, wrap, wrapPick } from './wrap.js';
 const { h, button, card } = ui;
 
@@ -116,6 +116,7 @@ export function menu(title, items) {
     e.stopPropagation();
     const was = openMenu === el;
     closeMenus();
+    if (vrMenuOpen) openVRMenu(false);
     if (!was) { fill(); el.classList.add('open'); openMenu = el; if (e.detail === 0) focusItem(1); }   // opened from the keyboard: into the list
   };
   head.onmouseenter = () => { if (openMenu && openMenu !== el) { closeMenus(); fill(); el.classList.add('open'); openMenu = el; } };
@@ -263,7 +264,8 @@ menubar = h('nav', { class: 'menubar' },
     ['Scale (%) in panel', () => setPanelScale(!panelScaleOn), { on: () => panelScaleOn, tip: 'Show or hide the Scale (%) boxes in the right-hand Transform section' }],
     ['Tooltips', () => setTips(!tipsOn), { on: () => tipsOn, tip: 'Show what a control does when the pointer rests on it' }],
     ['Accessibility...', () => showAccessPop(), { tip: 'Scroll to zoom speed' }],
-    ['Stereo', () => setStereo(!stereo.on), { on: () => stereo.on, tip: 'Side by side for phone goggles and headsets: the app twice, an eye each' }],
+    ['Stereo', () => setStereo(!stereo.on), { on: () => stereo.on, tip: 'Side-by-side split view for phone goggles or 3D displays' }],
+    ['Stereo VR (headset)', () => toggleVR(), { on: () => viewer.xrActive, tip: 'Locked stereoscopic 3D in a VR headset browser via WebXR (no head-tracking jump)' }],
     ['Stereo settings...', () => showStereoPop(), { tip: 'Size of each half, and eye separation' }],
     '-',
     ...SCHEMES.map(([id, label, tip]) => [label, () => setScheme(id), { on: () => scheme === id && !customTheme, tip }]),
@@ -381,6 +383,8 @@ window.addEventListener('keydown', e => {
   // L with several parts selected: the Align buttons light up, to show they are ready (again: off)
   if (k === 'l' && !s && sel.length > 1) return act(() => { set_alignLit(!alignLit); renderInspector(); status(alignLit ? 'Align: pick a side or the middle in the panel. L again or Esc: off.' : 'Align off.'); });
   if (k === 'escape' && alignLit) return act(() => { set_alignLit(false); renderInspector(); });
+  if (k === 'escape' && vrMenuOpen) return act(() => openVRMenu(false, true));
+  if (k === 'escape' && viewer.xrActive) return act(() => viewer.exitVR());
   if (k === 'escape') return act(() => { if (openMenu) closeMenus(); else if (colorFor) closeColors(true); else if (floatEl) closeFloat(); else if (gridPop.style.display !== 'none') showGridPop(false); else if (step) cancelStep(); else if (sceneStep) endScene(); else if (past) endPast(); else setSel([]); });
   if (k === 'f' && s) return act(startSlidePick);
   if (k === 'f') return act(() => viewer.view(null, sel));

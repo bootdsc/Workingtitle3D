@@ -10,7 +10,7 @@ import { addShape, renderParts } from './parts.js';
 import { drawing, pathFly, placePathFly, renderPathFly, startPath, stopPath } from './path.js';
 import { pool } from './pool.js';
 import { COLORS, DEFAULT_COLOR, MOVE_STEPS, OLD_GRAY, SHAPES, building, colorName } from './state.js';
-import { cut, dropHint, measureBox, pastBanner, selCount, snapBar, view, views } from './viewtools.js';
+import { cut, dropHint, measureBox, pastBanner, selCount, snapBar, view, views, vrMenu } from './viewtools.js';
 const { h, button, seg, card } = ui;
 
 export let moveStep = 1;   // mm per arrow press, drag snap and size handle; picked bottom left of the view
@@ -304,6 +304,6 @@ autosaveNote = h('a', { class: 'autosave-note', href: '#', style: 'display:none'
 autosaveNote.addEventListener('click', e => { e.preventDefault(); pickProjectFolder(); });
 footer = h('footer', {}, statusMsg, h('span', { class: 'busybar', role: 'progressbar', 'aria-label': 'Working' }, h('i')), autosaveNote);
 fatal = h('div', { class: 'fatal', style: 'display:none' });
-view.append(header, dropHint, views, cut, moveCol, pastBanner, measureBox, snapBar, fatal, keyStrip, footer, selCount);
+view.append(header, dropHint, views, vrMenu, cut, moveCol, pastBanner, measureBox, snapBar, fatal, keyStrip, footer, selCount);
 app.append(view, aside);
 }
