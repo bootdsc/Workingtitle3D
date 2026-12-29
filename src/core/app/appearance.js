@@ -54,14 +54,15 @@ export function floatPanel(title, kids, cls = '') {
     if (e.target.closest('button')) return;
     e.preventDefault();   // no text selection sweeping across the page
     const r = el.getBoundingClientRect(), v = view.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
-    bar.setPointerCapture(e.pointerId);
+    try { bar.setPointerCapture(e.pointerId); } catch { /* synthetic VR pointer */ }
     const move = ev => {
       el.style.left = Math.max(0, Math.min(v.width - r.width, ev.clientX - v.left - dx)) + 'px';
       el.style.top = Math.max(0, Math.min(v.height - 40, ev.clientY - v.top - dy)) + 'px';
     };
-    const up = () => { bar.removeEventListener('pointermove', move); bar.removeEventListener('pointerup', up); };
-    bar.addEventListener('pointermove', move);
-    bar.addEventListener('pointerup', up);
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
   });
   if (floatAt[cls]) Object.assign(el.style, floatAt[cls]);
   new MutationObserver(() => { floatAt[cls] = { left: el.style.left, top: el.style.top }; }).observe(el, { attributes: true, attributeFilter: ['style'] });
@@ -408,8 +409,12 @@ export function showThemeBuilder() {
     };
     const apply = () => { const x = hslToHex(H0, S0, L0); hexIn.value = x; set(role, x); showRatio(); paint(); };
     const drag = (el, fn) => {
-      el.addEventListener('pointerdown', e => { e.preventDefault(); el.focus(); el.setPointerCapture(e.pointerId); fn(e); });
-      el.addEventListener('pointermove', e => { if (el.hasPointerCapture(e.pointerId)) fn(e); });
+      let held = false;
+      el.addEventListener('pointerdown', e => { e.preventDefault(); el.focus(); held = true; try { el.setPointerCapture(e.pointerId); } catch { /* synthetic VR pointer */ } fn(e); });
+      el.addEventListener('pointermove', e => { if (held || el.hasPointerCapture?.(e.pointerId)) fn(e); });
+      const end = () => { held = false; };
+      window.addEventListener('pointerup', end);
+      window.addEventListener('pointercancel', end);
     };
     const at = (el, e) => { const r = el.getBoundingClientRect(); return [Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))]; };
     drag(field, e => { const [x, y] = at(field, e); S0 = x * 100; L0 = (1 - y) * 100; apply(); });

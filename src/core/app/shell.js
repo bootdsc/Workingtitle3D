@@ -10,7 +10,7 @@ import { addShape, renderParts } from './parts.js';
 import { drawing, pathFly, placePathFly, renderPathFly, startPath, stopPath } from './path.js';
 import { pool } from './pool.js';
 import { COLORS, DEFAULT_COLOR, MOVE_STEPS, OLD_GRAY, SHAPES, building, colorName } from './state.js';
-import { cut, dropHint, measureBox, pastBanner, selCount, snapBar, view, views, vrMenu } from './viewtools.js';
+import { cut, dropHint, measureBox, pastBanner, selCount, setDisplayMode, snapBar, view, views, vrMenu } from './viewtools.js';
 const { h, button, seg, card } = ui;
 
 export let moveStep = 1;   // mm per arrow press, drag snap and size handle; picked bottom left of the view
@@ -82,6 +82,7 @@ export let importInput;
 export let projInput;
 export let projBtn;
 export let header;
+export let exitVrBtn;
 export let pathBtn;
 export let shapeGrid;
 export let stepCard;
@@ -206,8 +207,12 @@ projBtn = button('Save as project', () => pickProjectFolder(), { small: true });
 }
 
 export function start3() {
+exitVrBtn = button('Exit VR', () => setDisplayMode('2d'), { small: true, go: true, title: 'Return to Standard 2D browser view' });
+exitVrBtn.classList.add('exitvr');
+exitVrBtn.style.display = 'none';
 header = h('header', {},
   menubar,
+  exitVrBtn,
   h('span', { class: 'popwrap' }, gridPop),
   h('span', { class: 'spacer' }), projBtn, importInput, projInput);
 

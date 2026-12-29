@@ -6,12 +6,16 @@ import { shapeKey } from '../doc.js';
 import * as folders from '../folders.js';
 import { volume as meshVolume } from '../meshcheck.js';
 import { Stereo, STEREO_SCALES } from '../stereo.js';
-import { gridPop, plate, showGridPop } from './commands.js';
+import { VRHud } from '../vrhud.js';
+import { closeMenus, gridPop, openMenu, plate, showGridPop } from './commands.js';
+import { floatEl, closeFloat } from './appearance.js';
 import { doc, sel, setSel } from './docsync.js';
 import { localBounds, snapped, worldBox } from './geom.js';
+import { endPast, past } from './inspector.js';
 import { pool, sendBlobs, shortErr } from './pool.js';
-import { app, fatal, moveStep, showFatal, status } from './shell.js';
+import { app, colorFor, closeColors, exitVrBtn, fatal, moveStep, showFatal, status } from './shell.js';
 import { project, ready } from './state.js';
+import { cancelStep, endScene, sceneStep, step } from './steps.js';
 const { h, button, seg, mm } = ui;
 
 export let view;
@@ -118,6 +122,7 @@ export function curDisplayMode() {
   return '2d';
 }
 function paintVR() {
+  if (exitVrBtn) exitVrBtn.style.display = viewer?.xrActive ? '' : 'none';
   if (!vrIcon) return;
   const mode = curDisplayMode();
   const label = VR_MODES.find(m => m[0] === mode)?.[1] || 'Standard 2D';
@@ -169,8 +174,8 @@ function startVR() {
     paintVR();
     if (res.ok) {
       status(viewer.vrLocked
-        ? 'VR 3D on (view locked, no head tracking). Right stick orbits, left stick pans/zooms, B/Y or Esc exits.'
-        : 'VR 3D on (head look-around enabled). Right stick orbits, left stick pans/zooms, B/Y or Esc exits.');
+        ? 'VR 3D on: point and trigger/pinch to use menus, shapes and parts; grip or sticks orbit/pan/zoom; click Exit VR to leave.'
+        : 'VR 3D on (head look-around): point and trigger/pinch to use menus, shapes and parts; grip or sticks orbit/pan/zoom; click Exit VR to leave.');
     } else {
       status(res.why || 'Could not start VR 3D view.', true);
     }
@@ -431,9 +436,23 @@ folders.recall('zoomlock').then(v => { if (typeof v === 'boolean') setZoomLock(v
 // ---- stereo (View > Stereo): for phone goggles and headsets; see stereo.js -------------------------
 stereo = new Stereo(app, viewer);
 stereo.set = { scale: '1', eyeSep: 63, mode: 'auto', vrLocked: true, vrDepth: '0.55', ...stereo.set };
+viewer.vrHud = new VRHud(app, viewer);
+viewer.vrMoveStep = () => moveStep;
 applyVRPrefs();
 viewer.onXRChange = on => { paintVR(); if (!on) status('Standard 2D view.'); };
 viewer.onXRFit = () => viewer.view(null, sel);
+viewer.onXRCancel = () => {
+  if (viewer.vrHud?.hasPadOpen()) viewer.vrHud.closePad();
+  else if (vrMenuOpen) openVRMenu(false);
+  else if (openMenu) closeMenus();
+  else if (colorFor) closeColors();
+  else if (floatEl) closeFloat();
+  else if (gridPop.style.display !== 'none') showGridPop(false);
+  else if (step) cancelStep();
+  else if (sceneStep) endScene();
+  else if (past) endPast();
+  else setSel([]);
+};
 viewer.probeXR();
 folders.recall('stereo').then(v => { if (v && typeof v === 'object') { stereo.set = { ...stereo.set, ...v }; applyVRPrefs(); } }).catch(() => {});
 viewer.onContext = ok => {
