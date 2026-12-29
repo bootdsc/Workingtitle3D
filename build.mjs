@@ -66,6 +66,7 @@ const common = { bundle: true, format: 'iife', target: 'es2022', minify: !watch,
 
 async function build() {
   const t0 = Date.now();
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   const w = await esbuild.build({ ...common, entryPoints: [path.join(src, 'core', 'worker.js')], plugins: [virtuals(''), packWasm] });
   const workerSource = w.outputFiles[0].text;
   // the STEP worker: the CAD reader's Node-only branches (fs, path) are never taken in a page.
@@ -75,7 +76,8 @@ async function build() {
     external: [...common.external, 'fs', 'path', 'crypto', 'url', 'worker_threads', 'child_process'] });
   const cadSource = c.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
   if (cadSource.includes('<!--')) throw new Error('the STEP worker holds "<!--", which its text element cannot carry as it is');
-  const m = await esbuild.build({ ...common, entryPoints: [path.join(src, 'core', 'main.js')], plugins: [virtuals(workerSource)] });
+  const m = await esbuild.build({ ...common, entryPoints: [path.join(src, 'core', 'main.js')], plugins: [virtuals(workerSource)],
+    define: { ...common.define, __WT3D_VERSION__: JSON.stringify(pkg.version) } });
   const js = m.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
   const css = fs.readFileSync(path.join(src, 'core', 'theme.css'), 'utf8');
   // the licences travel inside the one file: our notice and licence (AGPL-3.0-or-later), and every
@@ -88,7 +90,7 @@ async function build() {
     .replace('</body>', () => `<script type="text/plain" id="licences">\n${legal}</script>\n<script type="text/plain" id="cadworker">${cadSource}</script>\n</body>`);
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, html);
-  console.log(`Workingtitle3D.html  ${(html.length / 1024).toFixed(0)} KB  ${Date.now() - t0} ms  tools: ${toolIds().join(', ')}`);
+  console.log(`Workingtitle3D.html v${pkg.version}  ${(html.length / 1024).toFixed(0)} KB  ${Date.now() - t0} ms  tools: ${toolIds().join(', ')}`);
 }
 
 try {

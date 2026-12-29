@@ -10,7 +10,7 @@
 // 6. Unified right-hand pane multi-part Position/Rotation, View > Scale (%) toggle, untouched left/bottom UI
 //
 // PUPPETEER_DIR=... CHROME_DIR=... node tests/rebuild_suite.mjs
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
@@ -492,6 +492,47 @@ try {
   step('Zoom lock OFF: unhighlights and restores free zoom aim',
     zlOff.on === false && zlOff.pressed === 'false' && Math.hypot(zFree.t[0], zFree.t[1], zFree.t[2]) > 50,
     JSON.stringify({ zlOff, t: zFree.t.map(v => +v.toFixed(1)) }));
+
+  // =========================================================================
+  // 5. VIEW > ABOUT... (VERSION & CYBERDECK.CAFE)
+  // =========================================================================
+  const wantVer = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
+  await menuItem('View', 'About...');
+  await sleep(150);
+  const about = await page.evaluate(() => {
+    const d = document.querySelector('dialog.aboutdlg[open]');
+    if (!d) return null;
+    const rows = Object.fromEntries([...d.querySelectorAll('.kv .k')].map(k => [k.textContent.trim(), k.nextElementSibling?.textContent?.trim()]));
+    const links = [...d.querySelectorAll('a')].map(a => ({ text: a.textContent.trim(), href: a.getAttribute('href'), col: getComputedStyle(a).color }));
+    const bg = getComputedStyle(d).backgroundColor;
+    const licBtn = [...d.querySelectorAll('button')].find(b => b.textContent.trim() === 'Licences');
+    const licBox = d.querySelector('.licbox');
+    const hiddenBefore = licBox && getComputedStyle(licBox).display === 'none';
+    licBtn?.click();
+    const shownAfter = licBox && getComputedStyle(licBox).display !== 'none' && licBox.textContent.length > 50;
+    return { rows, links, bg, hiddenBefore, shownAfter };
+  });
+  await page.screenshot({ path: join(OUT, 'about-dialog-1256.png') });
+  await page.keyboard.press('Escape');
+  await sleep(150);
+  const aboutClosed = await page.evaluate(() => !document.querySelector('dialog.aboutdlg[open]'));
+  const cyberLink = about?.links?.find(l => l.text === 'cyberdeck.cafe' && /^https:\/\/cyberdeck\.cafe\/?$/.test(l.href || ''));
+  const lumRgb = s => {
+    const m = (s || '').match(/\d+/g)?.map(Number) || [0, 0, 0];
+    const ch = c => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+    return 0.2126 * ch(m[0]) + 0.7152 * ch(m[1]) + 0.0722 * ch(m[2]);
+  };
+  const ratio = cyberLink ? (Math.max(lumRgb(cyberLink.col), lumRgb(about.bg)) + 0.05) / (Math.min(lumRgb(cyberLink.col), lumRgb(about.bg)) + 0.05) : 0;
+  step('View > About... shows package.json version, cyberdeck.cafe link (AAA contrast), Licences toggle, closes on Esc',
+    about && about.rows.Version === wantVer && !!cyberLink && ratio >= 7 && about.hiddenBefore && about.shownAfter && aboutClosed,
+    JSON.stringify({ wantVer, gotVer: about?.rows?.Version, cyber: cyberLink?.href, contrast: +ratio.toFixed(1), lic: [about?.hiddenBefore, about?.shownAfter], closed: aboutClosed }));
+
+  await menuItem('View', 'About...');
+  await sleep(120);
+  await page.$$eval('dialog.aboutdlg[open] button', bs => bs.find(b => b.textContent.trim() === 'OK')?.click());
+  await sleep(120);
+  const okClosed = await page.evaluate(() => !document.querySelector('dialog.aboutdlg[open]'));
+  step('View > About... closes cleanly via OK button', okClosed, String(okClosed));
 
 } catch (e) {
   fail++;

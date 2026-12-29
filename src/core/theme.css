@@ -519,3 +519,10 @@ dialog .field.wide .seg { min-width: 0; }
 .vrpad-opts > .btn { text-align: left; }
 .vrpad-row { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 5px; }
 .exitvr { margin-left: 4px; }
+
+/* About dialog and high-contrast links across all color-blindness presets */
+dialog.aboutdlg { min-width: 340px; max-width: 440px; }
+dialog.aboutdlg h3 { margin: 0 0 8px; font-size: 14px; color: var(--glow); }
+dialog a, .pop a { color: var(--glow); text-decoration: underline; }
+dialog a:hover, dialog a.vr-hover, .pop a:hover, .pop a.vr-hover { color: var(--text); }
+.licbox { max-height: 220px; overflow: auto; margin: 8px 0 0; padding: 6px; background: var(--black); border: 1px solid var(--border); border-radius: 3px; font: 11px/1.35 var(--mono); color: var(--gray-lt); white-space: pre-wrap; }

@@ -19,6 +19,35 @@ import { faultsOn, gridOn, mPts, measureOn, measureText, openVRMenu, ringsHeld, 
 import { cancelWrap, wrap, wrapPick } from './wrap.js';
 const { h, button, card } = ui;
 
+export const APP_VERSION = typeof __WT3D_VERSION__ !== 'undefined' ? __WT3D_VERSION__ : '0.4.3';
+
+export function showAboutDialog() {
+  document.querySelectorAll('dialog.aboutdlg').forEach(x => x.remove());
+  showGridPop(false);
+  const licBox = h('pre', { class: 'licbox', style: 'display:none' });
+  const d = h('dialog', { class: 'aboutdlg' },
+    h('h3', {}, 'About Workingtitle3D'),
+    ui.kv([
+      ['Version', APP_VERSION],
+      ['Community', h('a', { href: 'https://cyberdeck.cafe', target: '_blank', rel: 'noopener noreferrer' }, 'cyberdeck.cafe')],
+      ['Source', h('a', { href: 'https://github.com/bootdsc/Workingtitle3D', target: '_blank', rel: 'noopener noreferrer' }, 'github.com/bootdsc/Workingtitle3D')],
+      ['Licence', 'AGPL-3.0-or-later'],
+    ]),
+    licBox,
+    h('div', { class: 'row' },
+      button('Licences', () => {
+        const show = licBox.style.display === 'none';
+        if (show && !licBox.textContent) licBox.textContent = document.getElementById('licences')?.textContent?.trim() || '';
+        licBox.style.display = show ? '' : 'none';
+      }),
+      button('OK', () => { d.close(); d.remove(); }, { go: true })));
+  d.addEventListener('cancel', () => d.remove());
+  d.addEventListener('click', e => { if (e.target === d) { d.close(); d.remove(); } });
+  document.body.append(d);
+  d.showModal();
+  status(`Workingtitle3D v${APP_VERSION} — cyberdeck.cafe`);
+}
+
 export let plate = { w: 600, d: 600, every: 1 };   // the grid, for this session
 // the printer: its build volume {w, d, h} (null: none set) and the overhang angle, both kept on
 // this computer. Bed sizes only, no printer names: most beds are one of these.
@@ -270,6 +299,8 @@ menubar = h('nav', { class: 'menubar' },
     '-',
     ...SCHEMES.map(([id, label, tip]) => [label, () => setScheme(id), { on: () => scheme === id && !customTheme, tip }]),
     ['Theme builder...', () => showThemeBuilder(), { on: () => !!customTheme, tip: 'Make your own colors for the app and the view, see them live, save and load them as files' }],
+    '-',
+    ['About...', () => showAboutDialog(), { tip: `Workingtitle3D version (${APP_VERSION}), cyberdeck.cafe, and licence info` }],
   ]),
 );
 }
